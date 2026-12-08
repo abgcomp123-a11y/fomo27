@@ -216,8 +216,19 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   const [selectedPitchIdx, setSelectedPitchIdx] = useState<number | null>(null);
   const [selectedBenchIdx, setSelectedBenchIdx] = useState<number | null>(null);
 
-  // HUD dynamic state
-  const [hasPossession, setHasPossession] = useState(!isOnlineGuest);
+  // HUD dynamic state (derive initial possession cleanly for Guest kickoff / mid-match rejoin)
+  const [hasPossession, setHasPossession] = useState(() => {
+    if (!isOnlineGuest) return true;
+    const init = onlineConfig?.initialState;
+    if (!init) return false;
+    const initOwnerId = init.ballOwnerId ?? init.ball?.ownerId ?? null;
+    const initAtCenter = init.ball ? Math.hypot(init.ball.x, init.ball.z) <= 9.5 : false;
+    return (
+      init.ballOwnerTeam === 'away' ||
+      (init.kickoffTeam === 'away' && initAtCenter) ||
+      Boolean(initOwnerId?.startsWith('o_'))
+    );
+  });
   const [activePlayerId, setActivePlayerId] = useState(isOnlineGuest ? 'o_9' : 'u_9');
   const [shootCharge, setShootCharge] = useState(0);
   const [passChargeHud, setPassChargeHud] = useState<{
@@ -247,6 +258,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   onlineRef.current = onlineConfig;
   const cameraBasisRef = useRef({ fwdX: 0, fwdZ: -1, rightX: 1, rightZ: 0 });
   const secondHalfKickoffRef = useRef<((aiSubNames: string[]) => void) | null>(null);
+  const pushImmediateHostSyncRef = useRef<(() => void) | null>(null);
+  const prevOppConnectedRef = useRef<boolean | null>(null);
 
   // Online sync refs
   const guestInputRef = useRef<GuestInputPayload>({
@@ -1310,12 +1323,27 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         syncActivePlayer(sim.userTeam[sim.controlledIndex]);
         setHasPossession(Boolean(sim.ball.owner?.isUser));
       } else {
+        const initOwnerId = initialOnlineState.ballOwnerId ?? initialOnlineState.ball?.ownerId ?? null;
+        const initAtCenter = initialOnlineState.ball
+          ? Math.hypot(initialOnlineState.ball.x, initialOnlineState.ball.z) <= 9.5
+          : false;
+        const guestAttackingInit =
+          initialOnlineState.ballOwnerTeam === 'away' ||
+          (initialOnlineState.kickoffTeam === 'away' && initAtCenter) ||
+          Boolean(initOwnerId?.startsWith('o_'));
+
+        if (guestAttackingInit && initOwnerId?.startsWith('o_')) {
+          const ownerIdx = sim.oppTeam.findIndex((pl) => pl.id === initOwnerId);
+          if (ownerIdx >= 0 && sim.oppTeam[ownerIdx].role !== 'GK') {
+            sim.awayControlledIndex = ownerIdx;
+          }
+        }
         const guestCtrl = sim.oppTeam[sim.awayControlledIndex];
         if (guestCtrl) {
           activePlayerIdRef.current = guestCtrl.id;
           setActivePlayerId(guestCtrl.id);
         }
-        setHasPossession(Boolean(initialOnlineState.ball?.ownerId?.startsWith('o_')));
+        setHasPossession(guestAttackingInit);
       }
     } else {
       setupKickoff(true, false);
@@ -1465,6 +1493,12 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     const buildHostNetState = (seq: number): NetMatchState => {
       const b = sim.ball;
+      const ownerId = b.owner?.id ?? null;
+      const ballOwnerTeam: 'home' | 'away' | null = b.owner
+        ? b.owner.isUser
+          ? 'home'
+          : 'away'
+        : null;
       return {
         ball: {
           x: round1(b.x),
@@ -1473,7 +1507,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           vx: round1(b.vx),
           vy: round1(b.vy),
           vz: round1(b.vz),
-          ownerId: b.owner?.id ?? null,
+          ownerId,
           powerTrail: sim.powerTrailTimer > 0,
         },
         homePlayers: sim.userTeam.map((p) => ({
@@ -1497,6 +1531,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         score: { home: scoreRef.current.user, away: scoreRef.current.opp },
         clock: matchTimeRef.current,
         matchPhase: endedRef.current ? 'ENDED' : sim.matchPhase,
+        ballOwnerId: ownerId,
+        ballOwnerTeam,
         kickoffTeam: sim.kickoffTeam,
         ctrlHomeIdx: sim.controlledIndex,
         ctrlAwayIdx: sim.awayControlledIndex,
@@ -2098,7 +2134,20 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
 
       const target = netStateTargetRef.current;
-      const ctrlIdx = target ? THREE.MathUtils.clamp(target.ctrlAwayIdx, 0, sim.oppTeam.length - 1) : sim.awayControlledIndex;
+      let ctrlIdx = target ? THREE.MathUtils.clamp(target.ctrlAwayIdx, 0, sim.oppTeam.length - 1) : sim.awayControlledIndex;
+      if (target) {
+        const targetOwnerId = target.ballOwnerId ?? target.ball?.ownerId ?? null;
+        const ballAtCenter = Math.hypot(target.ball.x, target.ball.z) <= 9.5;
+        if (
+          (target.ballOwnerTeam === 'away' || (target.kickoffTeam === 'away' && ballAtCenter)) &&
+          targetOwnerId?.startsWith('o_')
+        ) {
+          const ownerIdx = sim.oppTeam.findIndex((pl) => pl.id === targetOwnerId);
+          if (ownerIdx >= 0 && sim.oppTeam[ownerIdx].role !== 'GK') {
+            ctrlIdx = ownerIdx;
+          }
+        }
+      }
       sim.awayControlledIndex = ctrlIdx;
       const ctrlGuest = sim.oppTeam[ctrlIdx];
       if (ctrlGuest && activePlayerIdRef.current !== ctrlGuest.id) {
@@ -3849,6 +3898,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     }
 
     let hostSyncSeq = onlineConfig?.initialState?.seq ?? 0;
+    pushImmediateHostSyncRef.current = () => {
+      if (!isOnlineHost || !onlineConfig || disposed || endedRef.current) return;
+      hostSyncSeq += 1;
+      void publishHostState(onlineConfig.roomId, buildHostNetState(hostSyncSeq));
+    };
+
+    if (isOnlineHost && onlineConfig) {
+      pushImmediateHostSyncRef.current();
+    }
+
     const hostBroadcastInterval = isOnlineHost && onlineConfig
       ? window.setInterval(() => {
           if (disposed || pausedRef.current || endedRef.current) return;
@@ -3913,7 +3972,28 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         } else {
           setPhasePrompt({ title: st.phaseTitle, subtitle: st.phaseSubtitle || undefined });
         }
-        setHasPossession(Boolean(st.ball.ownerId?.startsWith('o_')));
+
+        const syncedOwnerId = st.ballOwnerId ?? st.ball?.ownerId ?? null;
+        const ballAtCenter = Math.hypot(st.ball.x, st.ball.z) <= 9.5;
+        const isAttacking =
+          st.ballOwnerTeam === 'away' ||
+          (st.kickoffTeam === 'away' && ballAtCenter) ||
+          Boolean(syncedOwnerId?.startsWith('o_'));
+
+        let resolvedCtrlIdx = THREE.MathUtils.clamp(st.ctrlAwayIdx ?? 9, 0, sim.oppTeam.length - 1);
+        if (isAttacking && syncedOwnerId?.startsWith('o_')) {
+          const ownerIdx = sim.oppTeam.findIndex((pl) => pl.id === syncedOwnerId);
+          if (ownerIdx >= 0 && sim.oppTeam[ownerIdx].role !== 'GK') {
+            resolvedCtrlIdx = ownerIdx;
+          }
+        }
+        sim.awayControlledIndex = resolvedCtrlIdx;
+        const resolvedCtrl = sim.oppTeam[resolvedCtrlIdx];
+        if (resolvedCtrl && activePlayerIdRef.current !== resolvedCtrl.id) {
+          activePlayerIdRef.current = resolvedCtrl.id;
+          setActivePlayerId(resolvedCtrl.id);
+        }
+        setHasPossession(isAttacking);
 
         if (st.matchPhase === 'ENDED' && !endedRef.current) {
           endedRef.current = true;
@@ -3935,6 +4015,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     return () => {
       disposed = true;
+      pushImmediateHostSyncRef.current = null;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       clearInterval(clockInterval);
@@ -3965,13 +4046,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   useEffect(() => {
     if (!onlineConfig) return;
     const cancelPresence = attachRoomPresence(onlineConfig.roomId, onlineConfig.role);
+    prevOppConnectedRef.current = null;
 
     const unsubRoom = subscribeMatchRoom(onlineConfig.roomId, (room) => {
       if (endedRef.current) return;
       const oppConnected = room
         ? onlineConfig.role === 'host'
-          ? room.awayConnected
-          : room.homeConnected
+          ? Boolean(room.awayConnected)
+          : Boolean(room.homeConnected)
         : false;
 
       if (!oppConnected) {
@@ -3980,11 +4062,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           pausedRef.current = true;
           setReconnectCountdown(15);
         }
-      } else if (disconnectPausedRef.current) {
-        disconnectPausedRef.current = false;
-        pausedRef.current = manualPauseRef.current;
-        setReconnectCountdown(null);
+      } else {
+        if (disconnectPausedRef.current) {
+          disconnectPausedRef.current = false;
+          pausedRef.current = manualPauseRef.current;
+          setReconnectCountdown(null);
+        }
+        // Opponent connected / rejoined: Host immediately pushes full live state snapshot (<100ms)
+        if (onlineConfig.role === 'host' && prevOppConnectedRef.current !== true) {
+          pushImmediateHostSyncRef.current?.();
+        }
       }
+      prevOppConnectedRef.current = oppConnected;
     });
 
     return () => {

@@ -154,6 +154,8 @@ export interface NetMatchState {
   score: { home: number; away: number };
   clock: number;
   matchPhase: 'PLAYING' | 'KICKOFF_WAIT' | 'GOAL_KICK_WAIT' | 'SET_PIECE_WAIT' | 'HALFTIME' | 'ENDED';
+  ballOwnerId: string | null;
+  ballOwnerTeam: 'home' | 'away' | null;
   kickoffTeam?: 'home' | 'away' | null;
   ctrlHomeIdx: number;
   ctrlAwayIdx: number;
