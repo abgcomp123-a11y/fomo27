@@ -1,16 +1,28 @@
 import React, { useState } from 'react';
-import { ShoppingBag, Coins, Gem, Flame, Cpu } from 'lucide-react';
+import { ShoppingBag, Coins, Gem, Flame, Cpu, Ticket } from 'lucide-react';
 
 interface StoreScreenProps {
   coins: number;
   gems: number;
   onOpenPack: (packName: string, costType: 'coins' | 'gems', costAmount: number, guaranteedOvr: number) => void;
+  onBuyVouchers: (costGems: number, count: number) => void;
 }
 
-export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPack }) => {
+export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPack, onBuyVouchers }) => {
   const [notice, setNotice] = useState<string | null>(null);
 
   const packs = [
+    {
+      id: 'v1',
+      name: 'Draft Voucher Bundle',
+      description: 'Purchasable Draft Voucher for entering Division Rivals H2H & VSA tournaments',
+      costType: 'gems' as const,
+      costAmount: 2000,
+      guaranteedOvr: 0,
+      bonusShards: 0,
+      isVoucherPurchase: true,
+      color: 'from-emerald-950/70 via-slate-900 to-slate-900 border-emerald-500/60'
+    },
     {
       id: 'p1',
       name: 'Daily Free Pack',
@@ -80,18 +92,30 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPac
               <div className="flex items-start justify-between">
                 <div>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[9px] uppercase font-extrabold text-amber-400 tracking-wider bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/30">
-                      Guaranteed {pack.guaranteedOvr}+ OVR
-                    </span>
-                    <span className="text-[9px] uppercase font-extrabold text-blue-300 tracking-wider bg-blue-500/15 px-2 py-0.5 rounded-full border border-blue-400/30 flex items-center gap-1">
-                      <Cpu className="w-2.5 h-2.5" /> +{pack.bonusShards} Shards
-                    </span>
+                    {pack.isVoucherPurchase ? (
+                      <span className="text-[9px] uppercase font-extrabold text-emerald-300 tracking-wider bg-emerald-500/15 px-2 py-0.5 rounded-full border border-emerald-500/40 flex items-center gap-1">
+                        <Ticket className="w-2.5 h-2.5" /> +1 Draft Voucher
+                      </span>
+                    ) : (
+                      <span className="text-[9px] uppercase font-extrabold text-amber-400 tracking-wider bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/30">
+                        Guaranteed {pack.guaranteedOvr}+ OVR
+                      </span>
+                    )}
+                    {!pack.isVoucherPurchase && pack.bonusShards > 0 && (
+                      <span className="text-[9px] uppercase font-extrabold text-blue-300 tracking-wider bg-blue-500/15 px-2 py-0.5 rounded-full border border-blue-400/30 flex items-center gap-1">
+                        <Cpu className="w-2.5 h-2.5" /> +{pack.bonusShards} Shards
+                      </span>
+                    )}
                   </div>
                   <h3 className="text-sm font-black text-white mt-1.5">{pack.name}</h3>
                   <p className="text-[11px] text-slate-300 mt-0.5">{pack.description}</p>
                 </div>
                 <div className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center">
-                  <Flame className="w-5 h-5 text-amber-400" />
+                  {pack.isVoucherPurchase ? (
+                    <Ticket className="w-5 h-5 text-emerald-400" />
+                  ) : (
+                    <Flame className="w-5 h-5 text-amber-400" />
+                  )}
                 </div>
               </div>
 
@@ -113,7 +137,12 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPac
                   onClick={() => {
                     if (canAfford) {
                       setNotice(null);
-                      onOpenPack(pack.name, pack.costType, pack.costAmount, pack.guaranteedOvr);
+                      if (pack.isVoucherPurchase) {
+                        onBuyVouchers(pack.costAmount, 1);
+                        setNotice('Successfully purchased +1 Draft Voucher for 2,000 Gems!');
+                      } else {
+                        onOpenPack(pack.name, pack.costType, pack.costAmount, pack.guaranteedOvr);
+                      }
                     } else {
                       setNotice(`Not enough ${pack.costType}!`);
                     }
@@ -124,7 +153,7 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPac
                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   }`}
                 >
-                  Open Pack
+                  {pack.isVoucherPurchase ? 'Buy Voucher' : 'Open Pack'}
                 </button>
               </div>
             </div>

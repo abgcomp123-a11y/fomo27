@@ -1209,6 +1209,11 @@ export default function App() {
             coins={coins}
             gems={gems}
             onOpenPack={handleOpenPack}
+            onBuyVouchers={(costGems, count) => {
+              if (gems < costGems) return;
+              setGems((prev) => prev - costGems);
+              setVouchers((prev) => prev + count);
+            }}
           />
         )}
         {currentScreen === 'signings' && (
