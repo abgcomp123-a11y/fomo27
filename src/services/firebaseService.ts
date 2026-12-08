@@ -21,6 +21,7 @@ import {
   MatchPlayerSpec,
   NetMatchState,
   NetPlayerState,
+  OnlineVsaRoomRecord,
   Quest,
   Squad,
 } from '../types';
@@ -707,3 +708,293 @@ export async function wipeMatchRoom(roomId: string): Promise<void> {
     // Ignore cleanup errors if room already removed
   }
 }
+
+// ---------- Online VS Attack (vsa_matches/{roomId}) ----------
+
+export async function createFriendVsaRoom(
+  hostUsername: string,
+  hostOvr: number
+): Promise<{ ok: true; roomId: string } | { ok: false; error: string }> {
+  try {
+    let chosenCode = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = String(Math.floor(1000 + Math.random() * 9000));
+      const snap = await withTimeout(
+        get(ref(db, `vsa_matches/${candidate}`)),
+        7000,
+        'Firebase is unreachable. Please try again.'
+      );
+      const val = snap.exists() ? (snap.val() as OnlineVsaRoomRecord) : null;
+      const isStale = val && Date.now() - (val.createdAt || 0) > 600000;
+      if (!snap.exists() || isStale) {
+        chosenCode = candidate;
+        break;
+      }
+    }
+    if (!chosenCode) {
+      return { ok: false, error: 'Could not allocate a 4-digit VSA room code. Please try again.' };
+    }
+
+    const roomData: OnlineVsaRoomRecord = {
+      roomId: chosenCode,
+      mode: 'friend',
+      status: 'waiting',
+      host: hostUsername,
+      hostOvr,
+      homeUsername: hostUsername,
+      homeOvr: hostOvr,
+      homeConnected: true,
+      awayConnected: false,
+      homeScore: 0,
+      awayScore: 0,
+      homeFinished: false,
+      awayFinished: false,
+      lastEvent: null,
+      createdAt: Date.now(),
+    };
+
+    await withTimeout(
+      set(ref(db, `vsa_matches/${chosenCode}`), roomData),
+      7000,
+      'Firebase is unreachable. Unable to create VSA room.'
+    );
+    await onDisconnect(ref(db, `vsa_matches/${chosenCode}/homeConnected`)).set(false);
+    return { ok: true, roomId: chosenCode };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Firebase is unreachable. Failed to create VSA room.',
+    };
+  }
+}
+
+export async function joinFriendVsaRoom(
+  codeInput: string,
+  guestUsername: string,
+  guestOvr: number
+): Promise<{ ok: true; room: OnlineVsaRoomRecord } | { ok: false; error: string }> {
+  const code = codeInput.trim();
+  if (!/^\d{4}$/.test(code)) {
+    return { ok: false, error: 'Enter a valid 4-digit room code.' };
+  }
+
+  try {
+    const roomRef = ref(db, `vsa_matches/${code}`);
+    const snap = await withTimeout(
+      get(roomRef),
+      7000,
+      'Firebase is unreachable. Please check your connection and try again.'
+    );
+    if (!snap.exists()) {
+      return { ok: false, error: 'Room not found' };
+    }
+
+    const existing = snap.val() as OnlineVsaRoomRecord;
+    if (existing.status !== 'waiting') {
+      return { ok: false, error: 'Room not found or match already started.' };
+    }
+
+    const updates = {
+      guest: guestUsername,
+      guestOvr,
+      awayUsername: guestUsername,
+      awayOvr: guestOvr,
+      awayConnected: true,
+      status: 'playing' as const,
+    };
+
+    await withTimeout(
+      update(roomRef, updates),
+      7000,
+      'Firebase is unreachable. Unable to join VSA room.'
+    );
+    await onDisconnect(ref(db, `vsa_matches/${code}/awayConnected`)).set(false);
+    return {
+      ok: true,
+      room: {
+        ...existing,
+        ...updates,
+        roomId: existing.roomId || code,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Firebase is unreachable. Failed to join VSA room.',
+    };
+  }
+}
+
+export async function findOrCreateQuickVsaMatch(
+  username: string,
+  ovr: number
+): Promise<
+  | { ok: true; role: 'host'; roomId: string }
+  | { ok: true; role: 'guest'; room: OnlineVsaRoomRecord }
+  | { ok: false; error: string }
+> {
+  try {
+    const vsaSnap = await withTimeout(
+      get(ref(db, 'vsa_matches')),
+      7000,
+      'Firebase is unreachable. Please try again.'
+    );
+    const now = Date.now();
+    const candidates: OnlineVsaRoomRecord[] = [];
+
+    if (vsaSnap.exists()) {
+      const all = vsaSnap.val() as Record<string, OnlineVsaRoomRecord>;
+      Object.values(all).forEach((room) => {
+        if (
+          room &&
+          room.mode === 'quick' &&
+          room.status === 'waiting' &&
+          room.homeConnected === true &&
+          !room.awayUsername &&
+          room.homeUsername !== username &&
+          now - (room.createdAt || 0) < 120000
+        ) {
+          candidates.push(room);
+        }
+      });
+    }
+
+    candidates.sort((a, b) => Math.abs((a.homeOvr || 120) - ovr) - Math.abs((b.homeOvr || 120) - ovr));
+
+    for (const candidate of candidates) {
+      const tx = await runTransaction(
+        ref(db, `vsa_matches/${candidate.roomId}`),
+        (current: OnlineVsaRoomRecord | null) => {
+          if (!current || current.status !== 'waiting' || current.awayUsername || !current.homeConnected) {
+            return;
+          }
+          return {
+            ...current,
+            status: 'playing',
+            guest: username,
+            guestOvr: ovr,
+            awayUsername: username,
+            awayOvr: ovr,
+            awayConnected: true,
+          };
+        }
+      );
+      if (tx.committed && tx.snapshot.exists()) {
+        await onDisconnect(ref(db, `vsa_matches/${candidate.roomId}/awayConnected`)).set(false);
+        return { ok: true, role: 'guest', room: tx.snapshot.val() as OnlineVsaRoomRecord };
+      }
+    }
+
+    const roomId = `vsa_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const roomData: OnlineVsaRoomRecord = {
+      roomId,
+      mode: 'quick',
+      status: 'waiting',
+      host: username,
+      hostOvr: ovr,
+      homeUsername: username,
+      homeOvr: ovr,
+      homeConnected: true,
+      awayConnected: false,
+      homeScore: 0,
+      awayScore: 0,
+      homeFinished: false,
+      awayFinished: false,
+      lastEvent: null,
+      createdAt: now,
+    };
+    await set(ref(db, `vsa_matches/${roomId}`), roomData);
+    await onDisconnect(ref(db, `vsa_matches/${roomId}/homeConnected`)).set(false);
+    return { ok: true, role: 'host', roomId };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'VSA matchmaking connection failed.',
+    };
+  }
+}
+
+export function attachVsaRoomPresence(roomId: string, role: 'host' | 'guest'): () => void {
+  const field = role === 'host' ? 'homeConnected' : 'awayConnected';
+  const connRef = ref(db, `vsa_matches/${roomId}/${field}`);
+  const onDisc = onDisconnect(connRef);
+
+  const assertConnected = () => {
+    void onDisc.set(false).then(() => set(connRef, true)).catch(() => {
+      void set(connRef, true);
+    });
+  };
+
+  assertConnected();
+
+  const unsubInfo = onValue(ref(db, '.info/connected'), (snap) => {
+    if (snap.val() === true) {
+      assertConnected();
+    }
+  });
+
+  const handleOnline = () => assertConnected();
+  window.addEventListener('online', handleOnline);
+
+  return () => {
+    unsubInfo();
+    window.removeEventListener('online', handleOnline);
+    void onDisc.cancel();
+  };
+}
+
+export function subscribeVsaRoom(
+  roomId: string,
+  callback: (room: OnlineVsaRoomRecord | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onValue(
+    ref(db, `vsa_matches/${roomId}`),
+    (snap) => {
+      callback(snap.exists() ? (snap.val() as OnlineVsaRoomRecord) : null);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export async function updateVsaProgress(
+  roomId: string,
+  role: 'host' | 'guest',
+  score: number,
+  username: string,
+  opts: { isGoalEvent?: boolean; finished?: boolean }
+): Promise<void> {
+  try {
+    const updates: Record<string, unknown> =
+      role === 'host'
+        ? { homeScore: score }
+        : { awayScore: score };
+
+    if (opts.isGoalEvent) {
+      updates.lastEvent = {
+        scorerUsername: username,
+        team: role === 'host' ? 'home' : 'away',
+        score,
+        ts: Date.now(),
+      };
+    }
+    if (opts.finished) {
+      updates[role === 'host' ? 'homeFinished' : 'awayFinished'] = true;
+    }
+
+    await update(ref(db, `vsa_matches/${roomId}`), updates);
+  } catch {
+    // Best-effort sync
+  }
+}
+
+export async function wipeVsaRoom(roomId: string): Promise<void> {
+  try {
+    await remove(ref(db, `vsa_matches/${roomId}`));
+  } catch {
+    // Ignore cleanup errors if room already removed
+  }
+}
+

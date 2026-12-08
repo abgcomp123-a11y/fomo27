@@ -4,23 +4,28 @@ import {
   InventoryItem,
   OnlineMatchConfig,
   Squad,
+  VsaOnlineConfig,
 } from '../types';
 import { PLAYERS_DATABASE } from '../data/players';
 import { TeamOvrBreakdown, resolveSquadLineup } from '../utils/teamOvr';
 import {
   clearActiveMatchFromStorage,
   createFriendMatchRoom,
+  createFriendVsaRoom,
   findOrCreateQuickMatch,
+  findOrCreateQuickVsaMatch,
   joinFriendMatchRoom,
+  joinFriendVsaRoom,
   saveActiveMatchToStorage,
   subscribeMatchRoom,
+  subscribeVsaRoom,
   wipeMatchRoom,
+  wipeVsaRoom,
 } from '../services/firebaseService';
 import {
   Trophy,
   Zap,
   Play,
-  ChevronRight,
   ArrowUpCircle,
   Globe,
   Users,
@@ -42,7 +47,11 @@ interface PlayScreenProps {
   currentUsername: string | null;
   isGuest?: boolean;
   onRequireAuth: (mode?: 'login' | 'register') => void;
-  onStartMatch: (mode: 'vs_attack' | 'h2h', onlineConfig?: OnlineMatchConfig) => void;
+  onStartMatch: (
+    mode: 'vs_attack' | 'h2h',
+    onlineConfig?: OnlineMatchConfig,
+    onlineVsaConfig?: VsaOnlineConfig
+  ) => void;
 }
 
 export const PlayScreen: React.FC<PlayScreenProps> = ({
@@ -57,7 +66,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   onStartMatch,
 }) => {
   const [h2hPanel, setH2hPanel] = useState<'none' | 'quick' | 'friend'>('none');
-  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
+  const [guestPromptOpen, setGuestPromptOpen] = useState<'none' | 'h2h' | 'vsa'>('none');
   const [waitingRoomId, setWaitingRoomId] = useState<string | null>(null);
   const [waitingLabel, setWaitingLabel] = useState('');
   const [joinCode, setJoinCode] = useState('');
@@ -65,9 +74,22 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   const [busy, setBusy] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  // Separate Online VSA lobby state (vsa_matches/{roomId})
+  const [vsaPanel, setVsaPanel] = useState<'none' | 'quick' | 'friend'>('none');
+  const [vsaWaitingRoomId, setVsaWaitingRoomId] = useState<string | null>(null);
+  const [vsaWaitingLabel, setVsaWaitingLabel] = useState('');
+  const [vsaJoinCode, setVsaJoinCode] = useState('');
+  const [vsaStatusError, setVsaStatusError] = useState<string | null>(null);
+  const [vsaBusy, setVsaBusy] = useState(false);
+  const [vsaCopiedCode, setVsaCopiedCode] = useState(false);
+
   const launchedRef = useRef(false);
   const waitingRoomRef = useRef<string | null>(null);
   waitingRoomRef.current = waitingRoomId;
+
+  const vsaLaunchedRef = useRef(false);
+  const vsaWaitingRoomRef = useRef<string | null>(null);
+  vsaWaitingRoomRef.current = vsaWaitingRoomId;
 
   // Clean up any waiting lobby room if user navigates away before match launches
   useEffect(() => {
@@ -75,6 +97,9 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       if (waitingRoomRef.current && !launchedRef.current) {
         clearActiveMatchFromStorage();
         void wipeMatchRoom(waitingRoomRef.current);
+      }
+      if (vsaWaitingRoomRef.current && !vsaLaunchedRef.current) {
+        void wipeVsaRoom(vsaWaitingRoomRef.current);
       }
     };
   }, []);
@@ -121,6 +146,36 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     return () => unsub();
   }, [waitingRoomId, currentUsername, squad, userInventory, onStartMatch]);
 
+  // Listen to VSA waiting room until Guest joins and sets status === 'playing'
+  useEffect(() => {
+    if (!vsaWaitingRoomId || !currentUsername) return;
+    const unsub = subscribeVsaRoom(
+      vsaWaitingRoomId,
+      (room) => {
+        if (!room) return;
+        const guestName = room.guest || room.awayUsername;
+        if (room.status === 'playing' && guestName && !vsaLaunchedRef.current) {
+          vsaLaunchedRef.current = true;
+          unsub();
+          const resolvedRoomId = room.roomId || vsaWaitingRoomId;
+          setVsaWaitingRoomId(null);
+          setVsaPanel('none');
+          onStartMatch('vs_attack', undefined, {
+            roomId: resolvedRoomId,
+            role: 'host',
+            localUsername: currentUsername,
+            opponentUsername: guestName,
+            opponentOvr: room.guestOvr || room.awayOvr || 120,
+          });
+        }
+      },
+      (err) => {
+        setVsaStatusError(err.message || 'Firebase connection interrupted while waiting for VSA opponent.');
+      }
+    );
+    return () => unsub();
+  }, [vsaWaitingRoomId, currentUsername, onStartMatch]);
+
   const cancelWaiting = async () => {
     const rid = waitingRoomRef.current;
     setWaitingRoomId(null);
@@ -133,9 +188,115 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     }
   };
 
+  const cancelVsaWaiting = async () => {
+    const rid = vsaWaitingRoomRef.current;
+    setVsaWaitingRoomId(null);
+    setVsaPanel('none');
+    setVsaStatusError(null);
+    setVsaBusy(false);
+    if (rid && !vsaLaunchedRef.current) {
+      await wipeVsaRoom(rid);
+    }
+  };
+
+  const handleVsaQuickMatch = async () => {
+    if (isGuest || !currentUsername) {
+      setGuestPromptOpen('vsa');
+      return;
+    }
+    setVsaStatusError(null);
+    setVsaBusy(true);
+    setVsaPanel('quick');
+    vsaLaunchedRef.current = false;
+
+    const res = await findOrCreateQuickVsaMatch(currentUsername, teamOvr);
+    setVsaBusy(false);
+
+    if (!res.ok) {
+      setVsaStatusError(res.error);
+      return;
+    }
+
+    if (res.role === 'guest') {
+      vsaLaunchedRef.current = true;
+      setVsaPanel('none');
+      onStartMatch('vs_attack', undefined, {
+        roomId: res.room.roomId,
+        role: 'guest',
+        localUsername: currentUsername,
+        opponentUsername: res.room.homeUsername || res.room.host,
+        opponentOvr: res.room.homeOvr || res.room.hostOvr || 120,
+      });
+    } else {
+      setVsaWaitingLabel('Searching for Online VSA Opponent...');
+      setVsaWaitingRoomId(res.roomId);
+    }
+  };
+
+  const handleCreateFriendVsaRoom = async () => {
+    if (isGuest || !currentUsername) {
+      setVsaPanel('none');
+      setGuestPromptOpen('vsa');
+      return;
+    }
+    setVsaStatusError(null);
+    setVsaBusy(true);
+    vsaLaunchedRef.current = false;
+
+    const res = await createFriendVsaRoom(currentUsername, teamOvr);
+    setVsaBusy(false);
+
+    if (!res.ok) {
+      setVsaStatusError(res.error);
+      return;
+    }
+    setVsaWaitingLabel('Share this 4-digit VSA Code with your friend');
+    setVsaWaitingRoomId(res.roomId);
+  };
+
+  const handleJoinFriendVsaRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isGuest || !currentUsername) {
+      setVsaPanel('none');
+      setGuestPromptOpen('vsa');
+      return;
+    }
+    const cleanCode = vsaJoinCode.trim();
+    setVsaStatusError(null);
+    setVsaBusy(true);
+    vsaLaunchedRef.current = false;
+
+    const res = await joinFriendVsaRoom(cleanCode, currentUsername, teamOvr);
+    setVsaBusy(false);
+
+    if (!res.ok) {
+      setVsaStatusError(res.error);
+      return;
+    }
+
+    const hostName = res.room.host || res.room.homeUsername;
+    const hostOvr = res.room.hostOvr || res.room.homeOvr || 120;
+    vsaLaunchedRef.current = true;
+    setVsaPanel('none');
+    onStartMatch('vs_attack', undefined, {
+      roomId: res.room.roomId,
+      role: 'guest',
+      localUsername: currentUsername,
+      opponentUsername: hostName,
+      opponentOvr: hostOvr,
+    });
+  };
+
+  const copyVsaRoomCode = () => {
+    if (!vsaWaitingRoomId) return;
+    navigator.clipboard?.writeText(vsaWaitingRoomId).catch(() => undefined);
+    setVsaCopiedCode(true);
+    window.setTimeout(() => setVsaCopiedCode(false), 1600);
+  };
+
   const handleQuickMatch = async () => {
     if (isGuest || !currentUsername) {
-      setGuestPromptOpen(true);
+      setGuestPromptOpen('h2h');
       return;
     }
     setStatusError(null);
@@ -182,7 +343,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   const handleCreateFriendRoom = async () => {
     if (isGuest || !currentUsername) {
       setH2hPanel('none');
-      setGuestPromptOpen(true);
+      setGuestPromptOpen('h2h');
       return;
     }
     setStatusError(null);
@@ -210,7 +371,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     e.preventDefault();
     if (isGuest || !currentUsername) {
       setH2hPanel('none');
-      setGuestPromptOpen(true);
+      setGuestPromptOpen('h2h');
       return;
     }
     const cleanCode = joinCode.trim();
@@ -290,29 +451,98 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       </div>
 
       {/* Main Mode Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 my-auto">
-        {/* VS Attack Card */}
-        <div
-          onClick={() => onStartMatch('vs_attack')}
-          className="md:col-span-5 rounded-2xl bg-gradient-to-br from-amber-950/60 via-slate-900 to-slate-900 border border-amber-500/50 p-5 cursor-pointer group hover:border-amber-400 transition-all shadow-[0_0_20px_rgba(251,191,36,0.15)] flex flex-col justify-between"
-        >
-          <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-400 group-hover:scale-110 transition-transform">
-              <Zap className="w-6 h-6" />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 my-auto">
+        {/* VS Attack (VSA) Card */}
+        <div className="lg:col-span-6 rounded-2xl bg-gradient-to-br from-amber-950/60 via-slate-900 to-slate-900 border border-amber-500/50 p-5 shadow-[0_0_24px_rgba(251,191,36,0.16)] flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-400 shrink-0">
+                <Zap className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-lg font-black text-white tracking-wide">VS Attack (VSA)</h4>
+                <p className="text-[11px] text-slate-400">
+                  1:30 Local 60fps Attacking Chances · OVR ({teamOvr}) Chance Quality
+                </p>
+              </div>
             </div>
-            <ChevronRight className="w-6 h-6 text-amber-400 group-hover:translate-x-1 transition-transform" />
           </div>
-          <div className="mt-6">
-            <span className="text-[10px] font-black uppercase tracking-widest text-amber-300">Offline Arcade</span>
-            <h4 className="text-xl font-black text-white tracking-wide mt-0.5">VS Attack</h4>
-            <p className="text-xs text-slate-400 mt-1">
-              60s 3D Attack-Only Chances · Team OVR ({teamOvr}) Chance Quality
-            </p>
+
+          {/* Chance Quality Odds Summary */}
+          <div className="grid grid-cols-3 gap-1.5 bg-slate-950/75 border border-amber-500/25 rounded-xl px-2.5 py-2 text-[10px]">
+            <div className="text-center">
+              <p className="font-black text-emerald-300">+3 OVR</p>
+              <p className="text-slate-400 font-mono">40G · 50Gd · 10B</p>
+            </div>
+            <div className="text-center border-x border-slate-800">
+              <p className="font-black text-amber-300">-2 to +2</p>
+              <p className="text-slate-400 font-mono">25G · 55Gd · 20B</p>
+            </div>
+            <div className="text-center">
+              <p className="font-black text-rose-300">-3 OVR</p>
+              <p className="text-slate-400 font-mono">15G · 55Gd · 30B</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-0.5">
+            {/* Play vs AI */}
+            <button
+              type="button"
+              onClick={() => onStartMatch('vs_attack')}
+              className="rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-slate-700 hover:border-amber-400/70 p-3 text-left transition-all flex flex-col justify-between gap-2 group"
+            >
+              <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-600 flex items-center justify-center text-slate-200 group-hover:text-amber-300">
+                <Bot className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-white">Play vs AI</p>
+                <p className="text-[10px] text-slate-400 mt-0.5">Offline 1:30 VSA</p>
+              </div>
+            </button>
+
+            {/* Find Online Opponent (Quick Match) */}
+            <button
+              type="button"
+              onClick={handleVsaQuickMatch}
+              disabled={vsaBusy}
+              className="rounded-xl bg-gradient-to-br from-amber-500/20 to-yellow-600/15 hover:from-amber-500/30 hover:to-yellow-600/25 border border-amber-400/60 p-3 text-left transition-all flex flex-col justify-between gap-2 group disabled:opacity-60"
+            >
+              <div className="w-8 h-8 rounded-lg bg-amber-500/25 border border-amber-300/60 flex items-center justify-center text-amber-300">
+                <Globe className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-amber-200">Quick Match</p>
+                <p className="text-[10px] text-amber-300/80 mt-0.5">Find Online Opponent</p>
+              </div>
+            </button>
+
+            {/* Play Friend (4-Digit Room Code) */}
+            <button
+              type="button"
+              onClick={() => {
+                if (isGuest || !currentUsername) {
+                  setGuestPromptOpen('vsa');
+                  return;
+                }
+                setVsaStatusError(null);
+                setVsaPanel('friend');
+              }}
+              disabled={vsaBusy}
+              className="rounded-xl bg-gradient-to-br from-orange-500/20 to-rose-600/15 hover:from-orange-500/30 hover:to-rose-600/25 border border-orange-400/60 p-3 text-left transition-all flex flex-col justify-between gap-2 group disabled:opacity-60"
+            >
+              <div className="w-8 h-8 rounded-lg bg-orange-500/25 border border-orange-300/60 flex items-center justify-center text-orange-300">
+                <Users className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-orange-200">Play Friend</p>
+                <p className="text-[10px] text-orange-300/80 mt-0.5">4-Digit Room Code</p>
+              </div>
+            </button>
           </div>
         </div>
 
         {/* Head-to-Head (H2H) Modes Panel */}
-        <div className="md:col-span-7 rounded-2xl bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-900 border border-cyan-500/50 p-5 shadow-[0_0_24px_rgba(6,182,212,0.16)] flex flex-col justify-between gap-3">
+        <div className="lg:col-span-6 rounded-2xl bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-900 border border-cyan-500/50 p-5 shadow-[0_0_24px_rgba(6,182,212,0.16)] flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-400 shrink-0">
@@ -364,7 +594,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               type="button"
               onClick={() => {
                 if (isGuest || !currentUsername) {
-                  setGuestPromptOpen(true);
+                  setGuestPromptOpen('h2h');
                   return;
                 }
                 setStatusError(null);
@@ -527,13 +757,155 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
         </div>
       )}
 
-      {/* Guest Online H2H Prompt */}
-      {guestPromptOpen && (
+      {/* Online VSA Matchmaking / Friend Code Modal */}
+      {vsaPanel !== 'none' && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative my-auto">
+            <button
+              type="button"
+              onClick={cancelVsaWaiting}
+              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-slate-900 border border-slate-700 hover:border-amber-400 flex items-center justify-center text-slate-300"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {vsaWaitingRoomId ? (
+              <div className="text-center py-2">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center mx-auto mb-3 text-amber-300">
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                </div>
+                <h3 className="text-lg font-black uppercase tracking-wider text-white">
+                  {vsaPanel === 'friend' ? 'VSA Friend Lobby Open' : 'VSA Matchmaking'}
+                </h3>
+                <p className="text-xs text-slate-300 mt-1">{vsaWaitingLabel}</p>
+
+                {vsaPanel === 'friend' && (
+                  <div className="my-4 bg-slate-950 border border-amber-400/50 rounded-2xl px-4 py-4 flex items-center justify-center gap-3 sm:gap-4">
+                    <span className="text-3xl sm:text-4xl font-black font-mono tracking-[0.25em] text-amber-300">
+                      {vsaWaitingRoomId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={copyVsaRoomCode}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center gap-1.5 text-amber-300 shrink-0"
+                    >
+                      {vsaCopiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {vsaCopiedCode ? 'Copied' : 'Copy Code'}
+                    </button>
+                  </div>
+                )}
+
+                {vsaStatusError && (
+                  <p className="mt-3 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/40 rounded-xl px-3 py-2">
+                    {vsaStatusError}
+                  </p>
+                )}
+
+                <p className="text-[11px] text-amber-300/80 mt-2">
+                  Waiting for VSA opponent to join...
+                </p>
+
+                <button
+                  type="button"
+                  onClick={cancelVsaWaiting}
+                  className="mt-5 w-full py-2.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-red-300 text-xs font-black uppercase tracking-wider"
+                >
+                  Cancel Search
+                </button>
+              </div>
+            ) : vsaPanel === 'quick' ? (
+              <div className="text-center py-3">
+                <Loader2 className="w-8 h-8 animate-spin text-amber-400 mx-auto mb-3" />
+                <h3 className="text-base font-black uppercase">Finding Online VSA Opponent...</h3>
+                {vsaStatusError && (
+                  <p className="mt-3 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/40 rounded-xl px-3 py-2">
+                    {vsaStatusError}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={cancelVsaWaiting}
+                  className="mt-4 w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-black uppercase tracking-wider"
+                >
+                  Close
+                </button>
+              </div>
+            ) : (
+              <div>
+                <h3 className="text-lg font-black uppercase tracking-wider text-amber-300 mb-1">
+                  VS Attack · Play Friend
+                </h3>
+                <p className="text-xs text-slate-400 mb-4">
+                  Host a private 4-digit VSA room or enter a friend&apos;s code for a 1:30 goal rush.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={handleCreateFriendVsaRoom}
+                  disabled={vsaBusy}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg hover:brightness-110 transition-all disabled:opacity-60 flex items-center justify-center gap-2"
+                >
+                  {vsaBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {vsaBusy ? 'Creating VSA Room...' : 'Create 4-Digit VSA Code'}
+                </button>
+
+                <div className="my-4 flex items-center gap-3">
+                  <div className="flex-1 h-px bg-slate-800" />
+                  <span className="text-[10px] font-black uppercase text-slate-500">OR JOIN FRIEND</span>
+                  <div className="flex-1 h-px bg-slate-800" />
+                </div>
+
+                <form onSubmit={handleJoinFriendVsaRoom} className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={vsaJoinCode}
+                    onChange={(e) => {
+                      setVsaStatusError(null);
+                      setVsaJoinCode(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    }}
+                    placeholder="4-digit code"
+                    className="flex-1 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl px-4 py-2.5 text-center font-mono text-lg font-black tracking-[0.25em] text-white outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={vsaBusy || vsaJoinCode.trim().length !== 4}
+                    className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-1.5"
+                  >
+                    {vsaBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Join
+                  </button>
+                </form>
+
+                {vsaStatusError && (
+                  <div
+                    role="alert"
+                    className="mt-3 text-xs font-bold text-red-200 bg-red-500/20 border border-red-400/50 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-lg"
+                  >
+                    <span>{vsaStatusError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setVsaStatusError(null)}
+                      className="text-red-300 hover:text-white shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Guest Online Matchmaking Prompt */}
+      {guestPromptOpen !== 'none' && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative">
             <button
               type="button"
-              onClick={() => setGuestPromptOpen(false)}
+              onClick={() => setGuestPromptOpen('none')}
               className="absolute top-4 right-4 w-8 h-8 rounded-full bg-slate-900 border border-slate-700 hover:border-amber-400 flex items-center justify-center text-slate-300"
             >
               <X className="w-4 h-4" />
@@ -543,17 +915,17 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               <Globe className="w-6 h-6" />
             </div>
             <h3 className="text-lg font-black uppercase tracking-wider text-white">
-              Cloud Account Required for Online H2H
+              Cloud Account Required for {guestPromptOpen === 'vsa' ? 'Online VSA' : 'Online H2H'}
             </h3>
             <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-              You&apos;re currently playing as a Guest. Link a Cloud Account to keep your OVR, players, and Rank-Up Points and challenge opponents online—or jump straight into Offline H2H vs AI.
+              You&apos;re currently playing as a Guest. Link a Cloud Account to keep your OVR, players, and Rank-Up Points and challenge opponents online—or jump straight into {guestPromptOpen === 'vsa' ? 'Offline VSA vs AI' : 'Offline H2H vs AI'}.
             </p>
 
             <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={() => {
-                  setGuestPromptOpen(false);
+                  setGuestPromptOpen('none');
                   onRequireAuth('register');
                 }}
                 className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg hover:brightness-110 transition-all flex items-center justify-center gap-2"
@@ -564,7 +936,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setGuestPromptOpen(false);
+                  setGuestPromptOpen('none');
                   onRequireAuth('login');
                 }}
                 className="w-full py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2"
@@ -575,13 +947,14 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setGuestPromptOpen(false);
-                  onStartMatch('h2h');
+                  const targetMode = guestPromptOpen === 'vsa' ? 'vs_attack' : 'h2h';
+                  setGuestPromptOpen('none');
+                  onStartMatch(targetMode);
                 }}
                 className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2"
               >
                 <Bot className="w-4 h-4 text-slate-300" />
-                Play Offline H2H vs AI
+                {guestPromptOpen === 'vsa' ? 'Play Offline VSA vs AI' : 'Play Offline H2H vs AI'}
               </button>
             </div>
           </div>

@@ -1,12 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Squad, DivisionRank, InventoryItem, OnlineMatchConfig, MatchPlayerSpec } from '../types';
+import {
+  Squad,
+  DivisionRank,
+  InventoryItem,
+  OnlineMatchConfig,
+  MatchPlayerSpec,
+  VsaOnlineConfig,
+  getVsaChanceOdds,
+} from '../types';
 import { PLAYERS_DATABASE } from '../data/players';
 import { BENCH_SLOT_COUNT, getPositionCategory } from '../data/formations';
 import { getRankedPlayer, resolveSquadLineup } from '../utils/teamOvr';
 import {
   attachRoomPresence,
+  attachVsaRoomPresence,
   db,
   GuestInputPayload,
   NetMatchState,
@@ -16,7 +25,10 @@ import {
   subscribeGuestInput,
   subscribeHostState,
   subscribeMatchRoom,
+  subscribeVsaRoom,
+  updateVsaProgress,
   wipeMatchRoom,
+  wipeVsaRoom,
 } from '../services/firebaseService';
 import { ref as dbRef, set as dbSet } from 'firebase/database';
 import {
@@ -43,6 +55,7 @@ interface MatchEngineProps {
   divisionRank: DivisionRank;
   teamOvr: number;
   onlineConfig?: OnlineMatchConfig;
+  onlineVsaConfig?: VsaOnlineConfig;
   onFinishMatch: (userScore: number, oppScore: number, won: boolean) => void;
   onExit: () => void;
 }
@@ -178,17 +191,23 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   userInventory,
   teamOvr,
   onlineConfig,
+  onlineVsaConfig,
   onFinishMatch,
   onExit,
 }) => {
-  const isOnline = Boolean(onlineConfig);
+  const isOnlineH2H = Boolean(onlineConfig);
+  const isOnlineVsa = Boolean(onlineVsaConfig);
+  const isOnline = isOnlineH2H || isOnlineVsa;
   const isOnlineHost = onlineConfig?.role === 'host';
   const isOnlineGuest = onlineConfig?.role === 'guest';
   const mountRef = useRef<HTMLDivElement | null>(null);
 
   const [matchState, setMatchState] = useState<'playing' | 'paused' | 'halftime' | 'ended'>('playing');
   const [score, setScore] = useState({ user: 0, opp: 0 });
-  const [matchTime, setMatchTime] = useState(mode === 'vs_attack' ? 60 : 0);
+  const [matchTime, setMatchTime] = useState(mode === 'vs_attack' ? 90 : 0);
+  const [vsaPreKickoffSec, setVsaPreKickoffSec] = useState<number>(mode === 'vs_attack' ? 3 : 0);
+  const [vsaWaitingForOpponent, setVsaWaitingForOpponent] = useState(false);
+  const [vsaOppGoalFlash, setVsaOppGoalFlash] = useState<string | null>(null);
   const [stoppageHud, setStoppageHud] = useState<{
     active: boolean;
     baseMinute: 45 | 90;
@@ -196,9 +215,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     extraMinute: number;
     inAdvantage: boolean;
   } | null>(null);
-  const [chanceBanner, setChanceBanner] = useState<string | null>(
-    mode === 'vs_attack' ? 'GREAT CHANCE!' : null
-  );
+  const [chanceBanner, setChanceBanner] = useState<string | null>(null);
   const [phasePrompt, setPhasePrompt] = useState<{ title: string; subtitle?: string } | null>(null);
   const [goalBanner, setGoalBanner] = useState<{ scorer: string; isUser: boolean } | null>(null);
   const [reconnectCountdown, setReconnectCountdown] = useState<number | null>(null);
@@ -246,16 +263,21 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
   // Refs for mutable loop access without tearing down Three.js
   const activePlayerIdRef = useRef(isOnlineGuest ? 'o_9' : 'u_9');
-  const matchTimeRef = useRef(mode === 'vs_attack' ? 60 : 0);
+  const matchTimeRef = useRef(mode === 'vs_attack' ? 90 : 0);
   const scoreRef = useRef({ user: 0, opp: 0 });
   const pausedRef = useRef(false);
   const manualPauseRef = useRef(false);
   const disconnectPausedRef = useRef(false);
+  const vsaPreKickoffActiveRef = useRef(mode === 'vs_attack');
+  const vsaLocalFinishedRef = useRef(false);
+  const vsaLastEventTsRef = useRef(0);
   const endedRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const onlineRef = useRef(onlineConfig);
   onlineRef.current = onlineConfig;
+  const onlineVsaRef = useRef(onlineVsaConfig);
+  onlineVsaRef.current = onlineVsaConfig;
   const cameraBasisRef = useRef({ fwdX: 0, fwdZ: -1, rightX: 1, rightZ: 0 });
   const secondHalfKickoffRef = useRef<((aiSubNames: string[]) => void) | null>(null);
   const pushImmediateHostSyncRef = useRef<(() => void) | null>(null);
@@ -431,6 +453,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     },
     goalResetTimer: 0,
     goalConcedingUser: false,
+    vsaResetTimer: 0,
     vsaTurnIdleTimer: 0,
     autoSwitchCheckTimer: 0,
     autoSwitchCooldown: 0,
@@ -1140,28 +1163,23 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     };
 
     const setupVSAChance = () => {
-      // OVR-based chance quality calculation (comparing user teamOvr vs 121 opponent baseline)
-      const ovrDiff = teamOvr - 121;
-      const greatProb = THREE.MathUtils.clamp(0.45 + ovrDiff * 0.05, 0.25, 0.75);
-      const goodProb = THREE.MathUtils.clamp(0.35, 0.2, 0.5);
-      const r = Math.random();
+      // Exact OVR-difference Chance Quality Odds against opponent OVR
+      const oppOvrVal = onlineVsaRef.current?.opponentOvr ?? 121;
+      const odds = getVsaChanceOdds(teamOvr, oppOvrVal);
+      const roll = Math.random() * 100;
       const chanceType: 'GREAT' | 'GOOD' | 'BASIC' =
-        r < greatProb ? 'GREAT' : r < greatProb + goodProb ? 'GOOD' : 'BASIC';
+        roll < odds.great ? 'GREAT' : roll < odds.great + odds.good ? 'GOOD' : 'BASIC';
 
-      let startX = 24;
       if (chanceType === 'GREAT') {
-        startX = 28;
         setChanceBanner('GREAT CHANCE!');
       } else if (chanceType === 'GOOD') {
-        startX = 12;
         setChanceBanner('GOOD CHANCE');
       } else {
-        startX = -2;
         setChanceBanner('BASIC CHANCE');
       }
       window.setTimeout(() => setChanceBanner(null), 1300);
 
-      // Position all 11 attackers and defenders for the scenario (both GKs explicitly placed on goal lines!)
+      // Position attackers & defenders to match exact VSA chance scenario
       sim.userTeam.forEach((p, idx) => {
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
@@ -1170,18 +1188,51 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (p.role === 'GK') {
           p.x = -50.2;
           p.z = 0;
-        } else if (idx === 9) {
-          p.x = startX;
-          p.z = -1.5;
-        } else if (p.role === 'FWD') {
-          p.x = startX + 2.5;
-          p.z = idx === 8 ? -13 : 13;
-        } else if (p.role === 'MID') {
-          p.x = idx === 5 ? startX - 13 : startX - 8;
-          p.z = p.homeZ * 0.85;
+        } else if (chanceType === 'GREAT') {
+          // Great Chance: 1v1 or 2v1 inside/near the penalty box
+          if (idx === 9) {
+            p.x = 32;
+            p.z = -1.5;
+          } else if (p.role === 'FWD') {
+            p.x = idx === 8 ? 30.5 : 27;
+            p.z = idx === 8 ? 8.5 : -13;
+          } else if (p.role === 'MID') {
+            p.x = 18;
+            p.z = p.homeZ * 0.65;
+          } else {
+            p.x = 6;
+            p.z = p.homeZ * 0.75;
+          }
+        } else if (chanceType === 'GOOD') {
+          // Good Chance: 3v3 build-up 25-30m from goal with overlapping attacker
+          if (idx === 9) {
+            p.x = 24;
+            p.z = -0.5;
+          } else if (p.role === 'FWD') {
+            p.x = idx === 8 ? 25.5 : 22.5;
+            p.z = idx === 8 ? -12 : 12.5;
+          } else if (p.role === 'MID') {
+            p.x = idx === 5 ? 11 : 17;
+            p.z = p.homeZ * 0.7;
+          } else {
+            p.x = 3;
+            p.z = p.homeZ * 0.8;
+          }
         } else {
-          p.x = startX - 22;
-          p.z = p.homeZ * 0.85;
+          // Basic Chance: Counter-attack from near midfield (45m out)
+          if (idx === 9) {
+            p.x = 6;
+            p.z = 0;
+          } else if (p.role === 'FWD') {
+            p.x = 8.5;
+            p.z = idx === 8 ? -13 : 13;
+          } else if (p.role === 'MID') {
+            p.x = idx === 5 ? -4 : 2;
+            p.z = p.homeZ * 0.75;
+          } else {
+            p.x = -10;
+            p.z = p.homeZ * 0.85;
+          }
         }
         p.vx = 0;
         p.vz = 0;
@@ -1196,20 +1247,39 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (p.role === 'GK') {
           p.x = 50.2;
           p.z = 0;
-        } else if (p.role === 'DEF') {
-          if (chanceType === 'GREAT') {
-            p.x = idx === 2 || idx === 3 ? 39 : 36;
-            p.z = idx === 2 ? 8 : idx === 3 ? 16 : p.homeZ * 0.95;
+        } else if (chanceType === 'GREAT') {
+          // 1v1 / 2v1 -> 1 central defender tracking beside/slightly ahead, others out of play
+          if (idx === 2) {
+            p.x = 35.5;
+            p.z = 7.5;
+          } else if (idx === 3) {
+            p.x = 32;
+            p.z = -14;
           } else {
-            p.x = chanceType === 'GOOD' ? 32 : 24;
+            p.x = -18;
+            p.z = p.homeZ * 0.8;
+          }
+        } else if (chanceType === 'GOOD') {
+          // 3v3 -> 3 defenders defending the 25-30m zone
+          if (idx === 1 || idx === 2 || idx === 3) {
+            p.x = idx === 2 ? 35 : 33;
+            p.z = idx === 1 ? -10 : idx === 2 ? 1.5 : 11;
+          } else {
+            p.x = -16;
+            p.z = p.homeZ * 0.8;
+          }
+        } else {
+          // Basic -> 4 defenders back in organized shape (21-26m) + midfield screen
+          if (p.role === 'DEF') {
+            p.x = idx === 2 || idx === 3 ? 25.5 : 22.5;
+            p.z = idx === 1 ? -14 : idx === 2 ? -4.5 : idx === 3 ? 4.5 : 14;
+          } else if (p.role === 'MID') {
+            p.x = 13.5;
+            p.z = p.homeZ * 0.75;
+          } else {
+            p.x = -18;
             p.z = p.homeZ * 0.7;
           }
-        } else if (p.role === 'MID') {
-          p.x = chanceType === 'BASIC' ? 16 : 8;
-          p.z = p.homeZ * 0.8;
-        } else {
-          p.x = -12;
-          p.z = p.homeZ * 0.7;
         }
         p.vx = 0;
         p.vz = 0;
@@ -1223,6 +1293,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.lockedReceiverId = null;
       sim.crossTargetId = null;
       sim.autoSwitchCheckTimer = 0;
+      sim.vsaResetTimer = 0;
       sim.ball.owner = starterForward;
       sim.ball.x = starterForward.x + 0.9;
       sim.ball.y = 0.45;
@@ -1235,6 +1306,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.vsaTurnIdleTimer = 0;
       setPhasePrompt(null);
       setHasPossession(true);
+    };
+
+    const queueVSATurnReset = (bannerText: string, delaySec = 0.85) => {
+      if (modeRef.current !== 'vs_attack' || sim.vsaResetTimer > 0 || sim.goalResetTimer > 0) return;
+      sim.vsaResetTimer = delaySec;
+      sim.vsaTurnIdleTimer = 0;
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.crossTargetId = null;
+      setChanceBanner(bannerText);
     };
 
     const initialOnlineState = onlineConfig?.initialState;
@@ -1642,14 +1723,29 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
     };
 
-    // Match Clock Interval (freezes during KICKOFF_WAIT / GOAL_KICK_WAIT / HALFTIME; Guest follows Host clock)
+    // Match Clock Interval (freezes during KICKOFF_WAIT / GOAL_KICK_WAIT / HALFTIME / VSA Pre-Kickoff)
     const clockInterval = window.setInterval(() => {
       if (isOnlineGuest || pausedRef.current || endedRef.current) return;
       if (modeRef.current === 'vs_attack') {
+        if (vsaPreKickoffActiveRef.current || vsaLocalFinishedRef.current) return;
         const nextTime = matchTimeRef.current - 1;
         if (nextTime <= 0) {
           matchTimeRef.current = 0;
           setMatchTime(0);
+          vsaLocalFinishedRef.current = true;
+          const vsaCfg = onlineVsaRef.current;
+          if (vsaCfg) {
+            pausedRef.current = true;
+            setVsaWaitingForOpponent(true);
+            void updateVsaProgress(
+              vsaCfg.roomId,
+              vsaCfg.role,
+              scoreRef.current.user,
+              vsaCfg.localUsername,
+              { finished: true }
+            );
+            return;
+          }
           endedRef.current = true;
           const finalU = scoreRef.current.user;
           const finalO = scoreRef.current.opp;
@@ -1659,8 +1755,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           callbacksRef.current.onFinishMatch(finalU, finalO, won);
           return;
         }
-        // AI opponent live score simulation in VSA
-        if (Math.random() < 0.11) {
+        // Offline AI opponent live score simulation (Online VSA receives real opponent goals via Firebase)
+        if (!onlineVsaRef.current && Math.random() < 0.085) {
           scoreRef.current.opp += 1;
           setScore({ ...scoreRef.current });
         }
@@ -1769,7 +1865,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     let disposed = false;
 
     const triggerGoal = (isUserGoal: boolean) => {
-      if (sim.goalResetTimer > 0) return;
+      if (sim.goalResetTimer > 0 || sim.vsaResetTimer > 0) return;
       if (isUserGoal) {
         scoreRef.current.user += 1;
       } else {
@@ -1780,9 +1876,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       hudSyncRef.current.goalBanner = { scorer: sim.ball.lastTouchName, isHome: isUserGoal };
 
       if (modeRef.current === 'vs_attack') {
-        // Instant turn reset in VSA
+        // Lightweight Online VSA score sync (only on goal scored!) + fast 0.75s next chance reset
+        if (isUserGoal && onlineVsaRef.current) {
+          void updateVsaProgress(
+            onlineVsaRef.current.roomId,
+            onlineVsaRef.current.role,
+            scoreRef.current.user,
+            onlineVsaRef.current.localUsername,
+            { isGoalEvent: true }
+          );
+        }
         setGoalBanner({ scorer: sim.ball.lastTouchName, isUser: isUserGoal });
-        sim.goalResetTimer = 0.65;
+        sim.goalResetTimer = 0.75;
       } else {
         sim.halfStoppageEvents += 1;
         setGoalBanner({ scorer: sim.ball.lastTouchName, isUser: isUserGoal });
@@ -2263,6 +2368,19 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       if (pausedRef.current || endedRef.current) return;
       const dt = Math.min(rawDt, 0.05);
 
+      if (modeRef.current === 'vs_attack' && vsaPreKickoffActiveRef.current) {
+        const koFocus =
+          sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+          sim.userTeam[sim.controlledIndex];
+        [...sim.userTeam, ...sim.oppTeam].forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, p.id === activePlayerIdRef.current, false);
+        });
+        ballMesh.position.set(sim.ball.x, sim.ball.y - 0.45, sim.ball.z);
+        updateBroadcastCamera(dt, koFocus);
+        return;
+      }
+
       // Halftime pause (offline Team Management overlay OR brief 1.4s online banner)
       if (sim.matchPhase === 'HALFTIME') {
         if (isOnlineHost && sim.halftimeTimer > 0) {
@@ -2322,6 +2440,24 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
           sim.userTeam[sim.controlledIndex];
         updateBroadcastCamera(dt, spControlled);
+        return;
+      }
+
+      if (sim.vsaResetTimer > 0) {
+        sim.vsaResetTimer -= dt;
+        sim.ball.x += sim.ball.vx * dt * 0.4;
+        sim.ball.y = Math.max(0.45, sim.ball.y - dt * 2.5);
+        sim.ball.z += sim.ball.vz * dt * 0.4;
+        ballMesh.position.set(sim.ball.x, sim.ball.y - 0.45, sim.ball.z);
+        [...sim.userTeam, ...sim.oppTeam].forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, p.id === activePlayerIdRef.current, false);
+        });
+        if (sim.vsaResetTimer <= 0) {
+          sim.vsaResetTimer = 0;
+          setChanceBanner(null);
+          setupVSAChance();
+        }
         return;
       }
 
@@ -2856,11 +2992,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           gk.gkHoldTimer -= dt;
           gk.vx = (goalLineX + forwardSign * 1.5 - gk.x) * 4;
           gk.vz = (0 - gk.z) * 4;
+          if (!isUserGK && modeRef.current === 'vs_attack') {
+            sim.ball.owner = null;
+            sim.ball.vx = -14;
+            queueVSATurnReset('SAVED BY KEEPER!', 0.85);
+            return;
+          }
           if (gk.gkHoldTimer <= 0) {
-            if (modeRef.current === 'vs_attack') {
-              setupVSAChance();
-              return;
-            }
             const team = isUserGK ? sim.userTeam : sim.oppTeam;
             const target = team.find((t) => t.role === 'MID') || team.find((t) => t.role !== 'GK') || gk;
             const dx = target.x - gk.x;
@@ -3364,7 +3502,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               sim.ball.owner = null;
               sim.ball.vx = -22;
               sim.ball.vz = (Math.random() - 0.5) * 14;
-              setupVSAChance();
+              queueVSATurnReset('CLEARED BY DEFENDER!', 0.85);
               return;
             }
             const goalDx = -50 - opp.x;
@@ -3540,6 +3678,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           for (const def of opponents) {
             const d = Math.hypot(def.x - sim.ball.x, def.z - sim.ball.z);
             if (d < (def.role === 'GK' ? 2.1 : 1.35)) {
+              if (!def.isUser && modeRef.current === 'vs_attack') {
+                sim.ball.owner = null;
+                sim.ball.pickupCooldown = 0.4;
+                sim.ball.vx = -20;
+                sim.ball.vz = (Math.random() - 0.5) * 10;
+                queueVSATurnReset(def.role === 'GK' ? 'SAVED BY KEEPER!' : 'TACKLED BY DEFENDER!', 0.85);
+                break;
+              }
               sim.ball.owner = def;
               sim.ball.pickupCooldown = 0.35;
               sim.ball.lastTouchIsUser = def.isUser;
@@ -3647,15 +3793,24 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   sim.ball.curveZ = 0;
                   sim.ball.lastTouchIsUser = p.isUser;
                   sim.ball.lastTouchName = p.name;
-                  setChanceBanner('GK PARRY!');
-                  window.setTimeout(() => setChanceBanner(null), 950);
                   if (!p.isUser && modeRef.current === 'vs_attack') {
-                    sim.goalResetTimer = 0.55;
+                    queueVSATurnReset('GK PARRY!', 0.85);
+                  } else {
+                    setChanceBanner('GK PARRY!');
+                    window.setTimeout(() => setChanceBanner(null), 950);
                   }
                   break;
                 }
 
                 // Catch the shot -> hold 1 second then distribute (or reset VSA)
+                if (!p.isUser && modeRef.current === 'vs_attack') {
+                  sim.ball.owner = null;
+                  sim.ball.vx = -12;
+                  sim.ball.vy = 1.5;
+                  sim.ball.pickupCooldown = 0.35;
+                  queueVSATurnReset('SAVED BY KEEPER!', 0.85);
+                  break;
+                }
                 sim.ball.owner = p;
                 p.gkHoldTimer = 1.0;
                 sim.ball.pickupCooldown = 0.35;
@@ -3665,6 +3820,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 setHasPossession(p.isUser);
                 setChanceBanner('SAVED BY KEEPER!');
                 window.setTimeout(() => setChanceBanner(null), 950);
+                break;
+              }
+
+              if (!p.isUser && modeRef.current === 'vs_attack') {
+                sim.ball.owner = null;
+                sim.ball.pickupCooldown = 0.35;
+                sim.ball.vx = -22;
+                sim.ball.vz = (Math.random() - 0.5) * 12;
+                queueVSATurnReset('CLEARED BY DEFENDER!', 0.85);
                 break;
               }
 
@@ -3706,7 +3870,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (Math.abs(sim.ball.z) <= GOAL_HALF_WIDTH && sim.ball.y <= GOAL_HEIGHT) {
           triggerGoal(true);
         } else if (modeRef.current === 'vs_attack') {
-          setupVSAChance();
+          queueVSATurnReset('OFF TARGET!', 0.75);
         } else if (
           sim.stoppage.active &&
           sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
@@ -3732,7 +3896,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (Math.abs(sim.ball.z) <= GOAL_HALF_WIDTH && sim.ball.y <= GOAL_HEIGHT) {
           triggerGoal(false);
         } else if (modeRef.current === 'vs_attack') {
-          setupVSAChance();
+          queueVSATurnReset('OUT OF BOUNDS!', 0.75);
         } else if (
           sim.stoppage.active &&
           sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
@@ -3756,7 +3920,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       // Sidelines (Touchlines along Z = ±halfWid)
       if (Math.abs(sim.ball.z) >= halfWid) {
         if (modeRef.current === 'vs_attack') {
-          setupVSAChance();
+          queueVSATurnReset('OUT OF BOUNDS!', 0.75);
         } else if (
           sim.stoppage.active &&
           sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
@@ -3807,10 +3971,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
 
       // VSA safety: if turn drags past 12s or ball goes behind midfield
-      if (modeRef.current === 'vs_attack') {
+      if (modeRef.current === 'vs_attack' && sim.vsaResetTimer <= 0 && sim.goalResetTimer <= 0) {
         sim.vsaTurnIdleTimer += dt;
         if (sim.vsaTurnIdleTimer > 12 || sim.ball.x < -16) {
-          setupVSAChance();
+          queueVSATurnReset('NEXT CHANCE!', 0.65);
         }
       }
 
@@ -4082,25 +4246,146 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     };
   }, [onlineConfig]);
 
+  // VSA Pre-Kickoff 3-second Matchup & Chance Odds Countdown
   useEffect(() => {
-    if (reconnectCountdown === null || !onlineConfig || endedRef.current) return;
+    if (mode !== 'vs_attack' || vsaPreKickoffSec <= 0) {
+      if (mode !== 'vs_attack' || vsaPreKickoffSec <= 0) {
+        vsaPreKickoffActiveRef.current = false;
+      }
+      return;
+    }
+    if (reconnectCountdown !== null) return;
+    const t = window.setTimeout(() => {
+      const next = vsaPreKickoffSec - 1;
+      setVsaPreKickoffSec(next);
+      if (next <= 0) {
+        vsaPreKickoffActiveRef.current = false;
+        playWhistleSound();
+      }
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [mode, vsaPreKickoffSec, reconnectCountdown]);
+
+  // Online VSA Room Sync (vsa_matches/{roomId}): live opponent score, goal toast, both-finished check, & 15s disconnect guard
+  useEffect(() => {
+    if (!onlineVsaConfig) return;
+    const cancelVsaPresence = attachVsaRoomPresence(onlineVsaConfig.roomId, onlineVsaConfig.role);
+    vsaLastEventTsRef.current = 0;
+    let oppFlashTimer: number | null = null;
+
+    const unsubVsa = subscribeVsaRoom(onlineVsaConfig.roomId, (room) => {
+      if (!room || endedRef.current) return;
+
+      const myScoreFromRoom =
+        onlineVsaConfig.role === 'host' ? room.homeScore ?? 0 : room.awayScore ?? 0;
+      const oppScoreFromRoom =
+        onlineVsaConfig.role === 'host' ? room.awayScore ?? 0 : room.homeScore ?? 0;
+
+      if (scoreRef.current.opp !== oppScoreFromRoom) {
+        scoreRef.current.opp = oppScoreFromRoom;
+        setScore({ user: scoreRef.current.user, opp: oppScoreFromRoom });
+      }
+
+      const myVsaTeam = onlineVsaConfig.role === 'host' ? 'home' : 'away';
+      if (
+        room.lastEvent &&
+        room.lastEvent.team !== myVsaTeam &&
+        room.lastEvent.ts > vsaLastEventTsRef.current
+      ) {
+        vsaLastEventTsRef.current = room.lastEvent.ts;
+        setVsaOppGoalFlash(`${onlineVsaConfig.opponentUsername} scored!`);
+        if (oppFlashTimer) window.clearTimeout(oppFlashTimer);
+        oppFlashTimer = window.setTimeout(() => {
+          setVsaOppGoalFlash(null);
+        }, 1800);
+      }
+
+      if (room.homeFinished && room.awayFinished) {
+        const finalU = Math.max(scoreRef.current.user, myScoreFromRoom);
+        const finalO = oppScoreFromRoom;
+        const won = finalU > finalO;
+        endedRef.current = true;
+        disconnectPausedRef.current = false;
+        pausedRef.current = false;
+        setReconnectCountdown(null);
+        setVsaWaitingForOpponent(false);
+        setMatchResult({ userScore: finalU, oppScore: finalO, won });
+        setMatchState('ended');
+        callbacksRef.current.onFinishMatch(finalU, finalO, won);
+        window.setTimeout(() => {
+          void wipeVsaRoom(onlineVsaConfig.roomId);
+        }, 900);
+        return;
+      }
+
+      const oppConnected =
+        onlineVsaConfig.role === 'host'
+          ? Boolean(room.awayConnected)
+          : Boolean(room.homeConnected);
+
+      if (!oppConnected) {
+        if (!disconnectPausedRef.current) {
+          disconnectPausedRef.current = true;
+          pausedRef.current = true;
+          setReconnectCountdown(15);
+        }
+      } else if (disconnectPausedRef.current) {
+        disconnectPausedRef.current = false;
+        pausedRef.current = vsaLocalFinishedRef.current || manualPauseRef.current;
+        setReconnectCountdown(null);
+      }
+    });
+
+    return () => {
+      cancelVsaPresence();
+      unsubVsa();
+      if (oppFlashTimer) window.clearTimeout(oppFlashTimer);
+    };
+  }, [onlineVsaConfig]);
+
+  useEffect(() => {
+    if (reconnectCountdown === null || (!onlineConfig && !onlineVsaConfig) || endedRef.current) {
+      return;
+    }
 
     if (reconnectCountdown <= 0) {
-      const myScore = onlineConfig.role === 'host' ? scoreRef.current.user : scoreRef.current.opp;
-      const oppScore = onlineConfig.role === 'host' ? scoreRef.current.opp : scoreRef.current.user;
-      const keepHigherLead = myScore > oppScore && myScore >= 3;
-      const finalUser = keepHigherLead ? myScore : 3;
-      const finalOpp = keepHigherLead ? oppScore : 0;
+      if (onlineVsaConfig) {
+        const myScore = scoreRef.current.user;
+        const oppScore = scoreRef.current.opp;
+        const keepHigherLead = myScore > oppScore && myScore >= 3;
+        const finalUser = keepHigherLead ? myScore : 3;
+        const finalOpp = keepHigherLead ? oppScore : 0;
 
-      endedRef.current = true;
-      disconnectPausedRef.current = false;
-      pausedRef.current = false;
-      setReconnectCountdown(null);
-      setForfeitVictory(true);
-      setMatchResult({ userScore: finalUser, oppScore: finalOpp, won: true });
-      setMatchState('ended');
-      callbacksRef.current.onFinishMatch(finalUser, finalOpp, true);
-      void wipeMatchRoom(onlineConfig.roomId);
+        endedRef.current = true;
+        disconnectPausedRef.current = false;
+        pausedRef.current = false;
+        setVsaWaitingForOpponent(false);
+        setReconnectCountdown(null);
+        setForfeitVictory(true);
+        setMatchResult({ userScore: finalUser, oppScore: finalOpp, won: true });
+        setMatchState('ended');
+        callbacksRef.current.onFinishMatch(finalUser, finalOpp, true);
+        void wipeVsaRoom(onlineVsaConfig.roomId);
+        return;
+      }
+
+      if (onlineConfig) {
+        const myScore = onlineConfig.role === 'host' ? scoreRef.current.user : scoreRef.current.opp;
+        const oppScore = onlineConfig.role === 'host' ? scoreRef.current.opp : scoreRef.current.user;
+        const keepHigherLead = myScore > oppScore && myScore >= 3;
+        const finalUser = keepHigherLead ? myScore : 3;
+        const finalOpp = keepHigherLead ? oppScore : 0;
+
+        endedRef.current = true;
+        disconnectPausedRef.current = false;
+        pausedRef.current = false;
+        setReconnectCountdown(null);
+        setForfeitVictory(true);
+        setMatchResult({ userScore: finalUser, oppScore: finalOpp, won: true });
+        setMatchState('ended');
+        callbacksRef.current.onFinishMatch(finalUser, finalOpp, true);
+        void wipeMatchRoom(onlineConfig.roomId);
+      }
       return;
     }
 
@@ -4108,7 +4393,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       setReconnectCountdown((prev) => (prev !== null ? prev - 1 : null));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [reconnectCountdown, onlineConfig]);
+  }, [reconnectCountdown, onlineConfig, onlineVsaConfig]);
 
   function findClosestIndex(
     team: SimPlayer[],
@@ -5057,7 +5342,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   };
 
   const togglePause = () => {
-    if (matchState === 'ended' || matchState === 'halftime') return;
+    if (matchState === 'ended' || matchState === 'halftime' || vsaWaitingForOpponent) return;
     const nextPaused = !manualPauseRef.current;
     manualPauseRef.current = nextPaused;
     if (!isOnline) {
@@ -5071,7 +5356,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     endedRef.current = true;
     pausedRef.current = false;
     manualPauseRef.current = false;
-    if (onlineConfig) {
+    if (onlineVsaConfig) {
+      const field = onlineVsaConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
+      void dbSet(dbRef(db, `vsa_matches/${onlineVsaConfig.roomId}/${field}`), false);
+      callbacksRef.current.onFinishMatch(
+        scoreRef.current.user,
+        Math.max(scoreRef.current.opp, 3),
+        false
+      );
+    } else if (onlineConfig) {
       const field = onlineConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
       void dbSet(dbRef(db, `matches/${onlineConfig.roomId}/${field}`), false);
       const myScore = onlineConfig.role === 'host' ? scoreRef.current.user : scoreRef.current.opp;
@@ -5083,16 +5376,30 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     onExit();
   };
 
-  const homeLabel = onlineConfig
-    ? onlineConfig.role === 'host'
-      ? `${onlineConfig.localUsername} (YOU)`
-      : onlineConfig.opponentUsername
-    : 'MY CLUB';
-  const awayLabel = onlineConfig
-    ? onlineConfig.role === 'guest'
-      ? `${onlineConfig.localUsername} (YOU)`
-      : onlineConfig.opponentUsername
-    : 'RIVALS AI';
+  const homeLabel = onlineVsaConfig
+    ? `${onlineVsaConfig.localUsername} (YOU)`
+    : onlineConfig
+      ? onlineConfig.role === 'host'
+        ? `${onlineConfig.localUsername} (YOU)`
+        : onlineConfig.opponentUsername
+      : 'MY CLUB';
+  const awayLabel = onlineVsaConfig
+    ? onlineVsaConfig.opponentUsername
+    : onlineConfig
+      ? onlineConfig.role === 'guest'
+        ? `${onlineConfig.localUsername} (YOU)`
+        : onlineConfig.opponentUsername
+      : 'RIVALS AI';
+
+  const formatVsaClock = (totalSec: number) => {
+    const s = Math.max(0, Math.floor(totalSec));
+    const mins = Math.floor(s / 60);
+    const secs = s % 60;
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  const vsaOppOvr = onlineVsaConfig?.opponentOvr ?? 121;
+  const vsaChanceOdds = getVsaChanceOdds(teamOvr, vsaOppOvr);
 
   return (
     <div className="fixed inset-0 z-50 bg-[#04060b] overflow-hidden select-none touch-none">
@@ -5100,21 +5407,25 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
       {/* Top Broadcast Scoreboard & Timer (No backdrop-blur over WebGL) */}
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#070b14]/95 border border-amber-500/40 px-5 py-1.5 rounded-xl flex items-center gap-5 text-white shadow-2xl">
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#070b14]/95 border border-amber-500/40 px-4 sm:px-5 py-1.5 rounded-xl flex items-center gap-3 sm:gap-5 text-white shadow-2xl">
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-sm bg-cyan-400" />
-          <span className="text-xs font-black tracking-wider text-cyan-300 uppercase">{homeLabel}</span>
+          <span className="text-xs font-black tracking-wider text-cyan-300 uppercase max-w-[110px] truncate">
+            {homeLabel}
+          </span>
         </div>
         <div className="text-lg font-black font-mono tracking-widest text-amber-400 bg-black/70 px-3.5 py-0.5 rounded-lg border border-slate-700">
           {score.user} - {score.opp}
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs font-black tracking-wider text-red-400 uppercase">{awayLabel}</span>
+          <span className="text-xs font-black tracking-wider text-red-400 uppercase max-w-[110px] truncate">
+            {awayLabel}
+          </span>
           <span className="w-2.5 h-2.5 rounded-sm bg-red-500" />
         </div>
-        <div className="border-l border-slate-700 pl-4 text-xs font-mono font-black flex items-center gap-2">
+        <div className="border-l border-slate-700 pl-3 sm:pl-4 text-xs font-mono font-black flex items-center gap-2">
           {mode === 'vs_attack' ? (
-            <span className="text-emerald-400">{matchTime}s VSA</span>
+            <span className="text-emerald-400">{formatVsaClock(matchTime)} VSA</span>
           ) : stoppageHud?.active ? (
             <>
               <span className={stoppageHud.inAdvantage ? 'text-red-400' : 'text-emerald-400'}>
@@ -5132,8 +5443,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         </div>
       </div>
 
+      {/* Opponent Scored Flash Banner (Online VSA) */}
+      {vsaOppGoalFlash && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-red-600/95 border border-red-300 text-white font-black px-5 py-1.5 rounded-xl shadow-2xl text-xs uppercase tracking-widest animate-bounce">
+          {vsaOppGoalFlash}
+        </div>
+      )}
+
       {/* Top-Right Pause Button */}
-      {matchState !== 'halftime' && matchState !== 'ended' && (
+      {matchState !== 'halftime' && matchState !== 'ended' && !vsaWaitingForOpponent && vsaPreKickoffSec <= 0 && (
         <button
           onClick={togglePause}
           className="absolute top-3 right-4 z-20 bg-[#070b14]/95 border border-slate-700 hover:border-amber-400 px-3.5 py-2 rounded-xl flex items-center gap-2 text-xs font-black text-slate-200 hover:text-amber-300 shadow-xl transition-colors"
@@ -5144,7 +5462,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       )}
 
       {/* Phase Prompt Banner (Kickoff / Goal Kick / Halftime) */}
-      {phasePrompt && !goalBanner && (
+      {phasePrompt && !goalBanner && !vsaOppGoalFlash && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-[#070b14]/95 border border-cyan-400/60 px-6 py-2 rounded-xl shadow-2xl text-center">
           <p className="text-xs font-black tracking-widest uppercase text-amber-300">
             {phasePrompt.title}
@@ -5156,7 +5474,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       )}
 
       {/* VSA Chance Quality Banner */}
-      {chanceBanner && !goalBanner && !phasePrompt && (
+      {chanceBanner && !goalBanner && !phasePrompt && !vsaOppGoalFlash && vsaPreKickoffSec <= 0 && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-amber-500 text-slate-950 font-black px-6 py-1.5 rounded-xl shadow-xl text-xs tracking-widest uppercase flex items-center gap-1.5 border border-amber-200">
           <Sparkles className="w-4 h-4" /> {chanceBanner}
         </div>
@@ -5925,6 +6243,76 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         </div>
       )}
 
+      {/* VSA Pre-Kickoff Matchup & Chance Quality Odds Overlay */}
+      {mode === 'vs_attack' && vsaPreKickoffSec > 0 && matchState !== 'ended' && (
+        <div className="absolute inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-amber-500/60 rounded-3xl p-6 max-w-md w-full shadow-2xl text-center">
+            <span className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400">
+              VS Attack · 1:30 Goal Rush
+            </span>
+            <h2 className="text-xl font-black text-white mt-1 uppercase tracking-wider">
+              Pre-Kickoff Odds
+            </h2>
+
+            <div className="mt-4 grid grid-cols-3 items-center gap-2 bg-slate-950 border border-slate-800 rounded-2xl p-4">
+              <div>
+                <p className="text-xs font-black text-cyan-300 truncate">{homeLabel}</p>
+                <p className="text-2xl font-black font-mono text-white mt-1">{teamOvr}</p>
+                <p className="text-[9px] text-slate-400 uppercase font-bold">Team OVR</p>
+              </div>
+              <div className="text-xs font-black text-amber-400 uppercase">VS</div>
+              <div>
+                <p className="text-xs font-black text-red-400 truncate">{awayLabel}</p>
+                <p className="text-2xl font-black font-mono text-white mt-1">{vsaOppOvr}</p>
+                <p className="text-[9px] text-slate-400 uppercase font-bold">Team OVR</p>
+              </div>
+            </div>
+
+            <div className="mt-4 bg-slate-900/90 border border-amber-500/30 rounded-2xl p-3.5">
+              <p className="text-[10px] font-black uppercase tracking-wider text-amber-300 mb-2">
+                Your Chance Quality ({vsaChanceOdds.tierLabel})
+              </p>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 py-2">
+                  <p className="text-lg font-black font-mono text-emerald-300">{vsaChanceOdds.great}%</p>
+                  <p className="text-[10px] font-black text-emerald-200 uppercase">Great</p>
+                </div>
+                <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 py-2">
+                  <p className="text-lg font-black font-mono text-amber-300">{vsaChanceOdds.good}%</p>
+                  <p className="text-[10px] font-black text-amber-200 uppercase">Good</p>
+                </div>
+                <div className="rounded-xl bg-slate-800/80 border border-slate-700 py-2">
+                  <p className="text-lg font-black font-mono text-slate-200">{vsaChanceOdds.basic}%</p>
+                  <p className="text-[10px] font-black text-slate-400 uppercase">Basic</p>
+                </div>
+              </div>
+            </div>
+
+            <p className="mt-4 text-xs font-black uppercase tracking-widest text-amber-400">
+              Kick-off in {vsaPreKickoffSec}...
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* VSA Waiting for Opponent Final Whistle */}
+      {vsaWaitingForOpponent && matchState !== 'ended' && reconnectCountdown === null && (
+        <div className="absolute inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-amber-400/60 rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl">
+            <Loader2 className="w-10 h-10 animate-spin text-amber-400 mx-auto mb-3" />
+            <h2 className="text-lg font-black text-white uppercase tracking-wider">
+              Time&apos;s Up! (0:00)
+            </h2>
+            <p className="text-xs text-slate-300 mt-1">
+              Waiting for {onlineVsaConfig?.opponentUsername || 'opponent'}&apos;s final whistle...
+            </p>
+            <div className="my-4 text-3xl font-black font-mono tracking-widest text-amber-400 bg-slate-950 px-6 py-2.5 rounded-2xl border border-slate-800">
+              {score.user} - {score.opp}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Bad-Wi-Fi Reconnect Grace Period Overlay (15s Countdown) */}
       {reconnectCountdown !== null && matchState !== 'ended' && (
         <div className="absolute inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
@@ -5940,14 +6328,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               Opponent reconnecting ({reconnectCountdown}s)...
             </p>
             <p className="text-[11px] text-slate-400 mt-2">
-              Gameplay is paused cleanly. If {onlineConfig?.opponentUsername || 'your opponent'} does not return before 0s, you will be awarded a 3–0 Forfeit Win.
+              Gameplay is paused cleanly. If {(onlineVsaConfig?.opponentUsername || onlineConfig?.opponentUsername) || 'your opponent'} does not return before 0s, you will be awarded a 3–0 Forfeit Win.
             </p>
           </div>
         </div>
       )}
 
       {/* Pause / Leave Modal */}
-      {matchState === 'paused' && reconnectCountdown === null && (
+      {matchState === 'paused' && reconnectCountdown === null && !vsaWaitingForOpponent && (
         <div className="absolute inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-[#0b1120] border border-amber-500/40 rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl">
             <h2 className="text-xl font-black text-white uppercase tracking-wider">
@@ -5986,11 +6374,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 matchResult.won ? 'text-amber-400' : 'text-slate-200'
               }`}
             >
-              {forfeitVictory ? 'FORFEIT VICTORY!' : matchResult.won ? 'VICTORY!' : 'FULL TIME'}
+              {forfeitVictory
+                ? 'FORFEIT VICTORY!'
+                : matchResult.won
+                  ? 'VICTORY!'
+                  : matchResult.userScore === matchResult.oppScore
+                    ? 'DRAW'
+                    : 'FULL TIME'}
             </h2>
             {forfeitVictory && (
               <p className="text-[11px] font-bold text-emerald-300 mt-1">
-                Opponent disconnected for 15s — Full H2H Rewards Awarded!
+                Opponent disconnected for 15s — Full {isOnlineVsa ? 'VSA' : 'H2H'} Rewards Awarded!
               </p>
             )}
             <div className="my-4 text-4xl font-black font-mono tracking-widest text-white bg-slate-950 px-8 py-3 rounded-2xl border border-slate-800">

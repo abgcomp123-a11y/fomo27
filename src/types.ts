@@ -190,6 +190,74 @@ export interface OnlineMatchConfig {
   initialGuestInput?: GuestInputPayload;
 }
 
+export interface VsaChanceOdds {
+  great: number;
+  good: number;
+  basic: number;
+  tierLabel: string;
+}
+
+export function getVsaChanceOdds(myOvr: number, oppOvr: number): VsaChanceOdds {
+  const diff = myOvr - oppOvr;
+  if (diff >= 3) {
+    return {
+      great: 40,
+      good: 50,
+      basic: 10,
+      tierLabel: `+${diff} OVR Advantage`,
+    };
+  }
+  if (diff <= -3) {
+    return {
+      great: 15,
+      good: 55,
+      basic: 30,
+      tierLabel: `${diff} OVR Disadvantage`,
+    };
+  }
+  return {
+    great: 25,
+    good: 55,
+    basic: 20,
+    tierLabel: 'Even Matchup',
+  };
+}
+
+export interface OnlineVsaRoomRecord {
+  roomId: string;
+  mode: 'quick' | 'friend';
+  status: 'waiting' | 'playing' | 'finished';
+  host: string;
+  hostOvr: number;
+  guest?: string;
+  guestOvr?: number;
+  homeUsername: string;
+  homeOvr: number;
+  awayUsername?: string;
+  awayOvr?: number;
+  homeConnected: boolean;
+  awayConnected: boolean;
+  homeScore: number;
+  awayScore: number;
+  homeFinished: boolean;
+  awayFinished: boolean;
+  lastEvent?: {
+    scorerUsername: string;
+    team: 'home' | 'away';
+    score: number;
+    ts: number;
+  } | null;
+  createdAt: number;
+}
+
+export interface VsaOnlineConfig {
+  roomId: string;
+  role: 'host' | 'guest';
+  localUsername: string;
+  opponentUsername: string;
+  opponentOvr: number;
+}
+
 export interface CloudUserProfile {
   username: string;
   passwordHash: string;

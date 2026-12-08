@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ScreenType, Player, Squad, DraftPityState, DraftPullResult, DraftPool, Quest, MarketListing, DivisionRank, StarSigningOffer, InventoryItem, OnlineMatchConfig, CloudUserProfile } from './types';
+import { ScreenType, Player, Squad, DraftPityState, DraftPullResult, DraftPool, Quest, MarketListing, DivisionRank, StarSigningOffer, InventoryItem, OnlineMatchConfig, VsaOnlineConfig, CloudUserProfile } from './types';
 import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
 import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS } from './data/formations';
 import { computeSquadOvrBreakdown, getNextRankCost, MAX_PLAYER_RANK, resolveSquadLineup } from './utils/teamOvr';
@@ -304,6 +304,7 @@ export default function App() {
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('home');
   const [activeMatchMode, setActiveMatchMode] = useState<'vs_attack' | 'h2h' | null>(null);
   const [activeOnlineConfig, setActiveOnlineConfig] = useState<OnlineMatchConfig | undefined>(undefined);
+  const [activeVsaConfig, setActiveVsaConfig] = useState<VsaOnlineConfig | undefined>(undefined);
   const [rejoinRoom, setRejoinRoom] = useState<OnlineRoomRecord | null>(null);
   const [rejoinRole, setRejoinRole] = useState<'host' | 'guest'>('host');
   const [rejoinBusy, setRejoinBusy] = useState(false);
@@ -1179,7 +1180,7 @@ export default function App() {
             currentUsername={currentUsername}
             isGuest={isGuest}
             onRequireAuth={(mode) => openAuthModal(mode ?? 'register')}
-            onStartMatch={(mode, onlineConfig) => {
+            onStartMatch={(mode, onlineConfig, onlineVsaConfig) => {
               if (onlineConfig) {
                 saveActiveMatchToStorage({
                   roomId: onlineConfig.roomId,
@@ -1188,6 +1189,7 @@ export default function App() {
                 });
               }
               setActiveOnlineConfig(onlineConfig);
+              setActiveVsaConfig(onlineVsaConfig);
               setActiveMatchMode(mode);
             }}
           />
@@ -1268,6 +1270,7 @@ export default function App() {
           divisionRank={divisionRank}
           teamOvr={teamOvr}
           onlineConfig={activeOnlineConfig}
+          onlineVsaConfig={activeVsaConfig}
           onFinishMatch={(_userScore, _oppScore, won) => {
             if (activeOnlineConfig) {
               clearActiveMatchFromStorage();
@@ -1285,6 +1288,7 @@ export default function App() {
           onExit={() => {
             setActiveMatchMode(null);
             setActiveOnlineConfig(undefined);
+            setActiveVsaConfig(undefined);
           }}
         />
       )}
