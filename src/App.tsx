@@ -1046,7 +1046,7 @@ export default function App() {
       className={
         activeMatchMode
           ? 'h-[100dvh] w-screen overflow-hidden touch-none select-none bg-[#04060b] text-white flex flex-col font-sans relative'
-          : 'min-h-[100dvh] w-full max-w-full overflow-x-hidden overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#04060b] text-white flex flex-col font-sans relative'
+          : 'min-h-screen w-full max-w-full bg-[#04060b] text-white flex flex-col font-sans relative'
       }
     >
       {/* Top Currency Bar - hidden during active 3D match */}
