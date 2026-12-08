@@ -1081,7 +1081,7 @@ export default function App() {
         className={
           activeMatchMode
             ? 'flex-1 overflow-hidden flex flex-col'
-            : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto [-webkit-overflow-scrolling:touch] flex flex-col pt-28 sm:pt-16 pb-28'
+            : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-28 sm:pt-16 pb-28'
         }
       >
         {currentScreen === 'home' && (
