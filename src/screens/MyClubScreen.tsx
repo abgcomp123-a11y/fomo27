@@ -261,10 +261,10 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full max-w-6xl mx-auto px-6 py-2.5 flex flex-col justify-between overflow-hidden text-white select-none animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Header & Tabs */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 relative">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 relative">
           <h2 className="text-lg font-black tracking-tight flex items-center gap-2 uppercase">
             <Users className="w-4 h-4 text-cyan-400" />
             MY CLUB
@@ -373,9 +373,9 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
       </div>
 
       {activeTab === 'lineup' ? (
-        <div className="grid grid-cols-12 gap-3.5 my-auto items-stretch h-[355px]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 my-auto items-stretch">
           {/* Left: 2D Landscape Pitch with 11 Interactive Slots */}
-          <div className="col-span-8 relative rounded-2xl bg-gradient-to-r from-emerald-950 via-emerald-900/95 to-emerald-950 border-2 border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.18)] overflow-hidden">
+          <div className="lg:col-span-8 relative rounded-2xl bg-gradient-to-r from-emerald-950 via-emerald-900/95 to-emerald-950 border-2 border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.18)] overflow-hidden h-[320px] sm:h-[360px]">
             {/* Pitch Markings */}
             <div className="absolute inset-3 border border-white/20 rounded-xl pointer-events-none" />
             <div className="absolute inset-y-3 left-1/2 w-px bg-white/20 pointer-events-none" />
@@ -480,7 +480,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
           </div>
 
           {/* Right: Slot Inspector & 7-Player Substitutes Bench */}
-          <div className="col-span-4 flex flex-col justify-between gap-2.5">
+          <div className="lg:col-span-4 flex flex-col justify-between gap-2.5">
             {/* Slot Inspector Card */}
             <div className="rounded-2xl bg-[#0a101d] border border-slate-800 p-3 flex flex-col justify-between min-h-[156px]">
               {selectedSlot && selectedEntry ? (
@@ -688,10 +688,10 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
         </div>
       ) : (
         /* Full Club Inventory Tab */
-        <div className="flex flex-col gap-2.5 flex-1 overflow-hidden pt-2">
+        <div className="flex flex-col gap-2.5 flex-1 pt-2">
           {/* Filter & Sort Controls */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(['ALL', 'FWD', 'MID', 'DEF', 'GK'] as const).map((cat) => (
                 <button
                   key={cat}
@@ -705,7 +705,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                   {cat}
                 </button>
               ))}
-              <span className="text-[11px] text-slate-400 ml-2">
+              <span className="text-[11px] text-slate-400 ml-1 sm:ml-2">
                 Click any player card to open Details &amp; Rank Up
               </span>
             </div>
@@ -719,7 +719,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-5 gap-2.5 overflow-y-auto pr-1 pb-2 flex-1">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 pr-1 pb-6 flex-1">
             {filteredSortedInventory.map((item) => {
               const assignedLoc = slotLocationByInstance.get(item.instanceId);
               return (
@@ -795,11 +795,11 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
         return (
           <div
             onClick={() => setDetailsInstanceId(null)}
-            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-start sm:items-center justify-center p-4 pb-24 sm:pb-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-[#0b1220] border border-purple-500/40 rounded-3xl p-5 shadow-[0_0_50px_rgba(168,85,247,0.28)] flex flex-col gap-4"
+              className="w-full max-w-3xl my-auto bg-[#0b1220] border border-purple-500/40 rounded-3xl p-4 sm:p-5 shadow-[0_0_50px_rgba(168,85,247,0.28)] flex flex-col gap-4"
             >
               {/* Modal Top Bar */}
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
@@ -846,9 +846,9 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-12 gap-5 items-center">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
                 {/* Left: PlayerCard + Rank Tier Progression */}
-                <div className="col-span-5 flex flex-col items-center gap-3 bg-slate-950/60 border border-slate-800 rounded-2xl p-4">
+                <div className="md:col-span-5 flex flex-col items-center gap-3 bg-slate-950/60 border border-slate-800 rounded-2xl p-4">
                   <PlayerCard
                     player={modalEntry.player}
                     rank={currentRank}
@@ -888,7 +888,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                 </div>
 
                 {/* Right: Bio, Stat Boosts (+4 per Rank), & Rank-Up Button */}
-                <div className="col-span-7 flex flex-col gap-3">
+                <div className="md:col-span-7 flex flex-col gap-3">
                   <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 flex items-center justify-between">
                     <div>
                       <h4 className="text-lg font-black text-white leading-tight">
@@ -997,9 +997,9 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
 
       {/* Club Inventory Drawer Modal (for Adding or Replacing a Pitch/Bench Slot) */}
       {drawerTargetSlot && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
-          <div className="w-full max-w-5xl max-h-[88vh] bg-[#0b1220] border border-cyan-500/40 rounded-2xl p-5 flex flex-col gap-3 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3 gap-3">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-start sm:items-center justify-center p-4 pb-24 sm:pb-6">
+          <div className="w-full max-w-5xl max-h-[88vh] my-auto bg-[#0b1220] border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between border-b border-white/10 pb-3 gap-3">
               <div>
                 <h3 className="text-base font-black text-white uppercase">
                   Assign Player to {getSlotLabel(drawerTargetSlot)}
@@ -1032,8 +1032,8 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
             </div>
 
             {/* Filters + Sort */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {(['ALL', 'FWD', 'MID', 'DEF', 'GK'] as const).map((cat) => (
                   <button
                     key={cat}
@@ -1059,7 +1059,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
             </div>
 
             {/* Inventory Grid */}
-            <div className="grid grid-cols-5 gap-3 overflow-y-auto pr-1 py-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] pr-1 py-1">
               {filteredSortedInventory.map((item) => {
                 const currentLoc = slotLocationByInstance.get(item.instanceId);
                 const naturalFit =

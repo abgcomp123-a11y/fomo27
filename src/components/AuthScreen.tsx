@@ -55,8 +55,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] bg-[#04060b]/96 backdrop-blur-md flex items-center justify-center p-4 text-white">
-      <div className="relative w-full max-w-2xl bg-gradient-to-br from-[#0b1324] via-[#080d1a] to-[#060912] border border-amber-500/40 rounded-3xl shadow-[0_0_50px_rgba(6,182,212,0.18)] overflow-hidden grid grid-cols-1 md:grid-cols-12 max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-[70] min-h-[100dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#04060b]/96 backdrop-blur-md flex items-start sm:items-center justify-center p-4 pb-24 sm:pb-6 text-white">
+      <div className="relative w-full max-w-2xl my-auto bg-gradient-to-br from-[#0b1324] via-[#080d1a] to-[#060912] border border-amber-500/40 rounded-3xl shadow-[0_0_50px_rgba(6,182,212,0.18)] overflow-hidden grid grid-cols-1 md:grid-cols-12">
         {canCancel && onCancel && (
           <button
             type="button"

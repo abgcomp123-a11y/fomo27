@@ -63,8 +63,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const displayName = isLoggedInCloud ? currentUsername : 'Guest';
 
   return (
-    <header className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-4 py-1.5 rounded-2xl shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-white max-w-[96vw]">
-      <div className="flex items-center gap-3.5 whitespace-nowrap">
+    <header className="fixed top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-3 sm:px-4 py-1.5 rounded-2xl shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-white w-[94vw] sm:w-auto max-w-[96vw]">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-x-2.5 gap-y-1 sm:gap-3.5 whitespace-nowrap">
         {/* Shards */}
         <div className="flex items-center gap-1.5">
           <div className="w-5 h-5 bg-blue-500 rounded-sm shadow-[0_0_10px_rgba(59,130,246,0.6)] flex items-center justify-center shrink-0">

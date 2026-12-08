@@ -16,8 +16,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({ currentScreen, onNavigate 
   ];
 
   return (
-    <nav className="absolute bottom-0 left-0 right-0 z-50 bg-[#070b14] border-t border-slate-800 py-3 px-6">
-      <div className="max-w-5xl mx-auto flex items-center justify-around">
+    <nav className="fixed bottom-0 left-0 right-0 z-50 bg-[#070b14]/95 backdrop-blur-md border-t border-slate-800 py-2.5 sm:py-3 px-2 sm:px-6">
+      <div className="max-w-5xl mx-auto flex items-center justify-around gap-1">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = currentScreen === tab.id;
@@ -25,7 +25,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ currentScreen, onNavigate 
             <button
               key={tab.id}
               onClick={() => onNavigate(tab.id)}
-              className={`flex items-center gap-3 px-6 py-2 rounded-xl transition-all duration-200 ${
+              className={`flex items-center gap-1.5 sm:gap-3 px-3 sm:px-6 py-2 rounded-xl transition-all duration-200 ${
                 isActive
                   ? 'bg-amber-500/20 border border-amber-500/50 text-amber-400 shadow-[0_0_15px_rgba(251,191,36,0.3)]'
                   : 'text-slate-400 hover:text-white border border-transparent'

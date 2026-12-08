@@ -76,35 +76,41 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     };
   }, []);
 
-  // Listen to waiting room until Guest joins and sets status === 'active'
+  // Listen to waiting room until Guest joins and sets status === 'playing' (or 'active')
   useEffect(() => {
     if (!waitingRoomId || !currentUsername) return;
-    const unsub = subscribeMatchRoom(waitingRoomId, (room) => {
-      if (!room) return;
-      if (
-        room.status === 'active' &&
-        room.awayUsername &&
-        room.awayConnected &&
-        Array.isArray(room.awayLineup) &&
-        room.awayLineup.length > 0 &&
-        !launchedRef.current
-      ) {
-        launchedRef.current = true;
-        unsub();
-        setWaitingRoomId(null);
-        setH2hPanel('none');
-        onStartMatch('h2h', {
-          roomId: room.roomId,
-          role: 'host',
-          localUsername: currentUsername,
-          opponentUsername: room.awayUsername,
-          opponentOvr: room.awayOvr || 120,
-          opponentLineup: room.awayLineup,
-        });
+    const unsub = subscribeMatchRoom(
+      waitingRoomId,
+      (room) => {
+        if (!room) return;
+        const guestName = room.guest || room.awayUsername;
+        const isReadyStatus = room.status === 'playing' || room.status === 'active';
+        if (isReadyStatus && guestName && !launchedRef.current) {
+          const fallbackOppLineup = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+          const oppLineup =
+            Array.isArray(room.awayLineup) && room.awayLineup.length > 0
+              ? room.awayLineup
+              : fallbackOppLineup;
+          launchedRef.current = true;
+          unsub();
+          setWaitingRoomId(null);
+          setH2hPanel('none');
+          onStartMatch('h2h', {
+            roomId: room.roomId || waitingRoomId,
+            role: 'host',
+            localUsername: currentUsername,
+            opponentUsername: guestName,
+            opponentOvr: room.guestOvr || room.awayOvr || 120,
+            opponentLineup: oppLineup,
+          });
+        }
+      },
+      (err) => {
+        setStatusError(err.message || 'Firebase connection interrupted while waiting for opponent.');
       }
-    });
+    );
     return () => unsub();
-  }, [waitingRoomId, currentUsername, onStartMatch]);
+  }, [waitingRoomId, currentUsername, squad, userInventory, onStartMatch]);
 
   const cancelWaiting = async () => {
     const rid = waitingRoomRef.current;
@@ -154,8 +160,9 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   };
 
   const handleCreateFriendRoom = async () => {
-    if (!currentUsername) {
-      onRequireAuth();
+    if (isGuest || !currentUsername) {
+      setH2hPanel('none');
+      setGuestPromptOpen(true);
       return;
     }
     setStatusError(null);
@@ -176,16 +183,18 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
   const handleJoinFriendRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUsername) {
-      onRequireAuth();
+    if (isGuest || !currentUsername) {
+      setH2hPanel('none');
+      setGuestPromptOpen(true);
       return;
     }
+    const cleanCode = joinCode.trim();
     setStatusError(null);
     setBusy(true);
     launchedRef.current = false;
 
     const myLineup = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
-    const res = await joinFriendMatchRoom(joinCode, currentUsername, teamOvr, myLineup);
+    const res = await joinFriendMatchRoom(cleanCode, currentUsername, teamOvr, myLineup);
     setBusy(false);
 
     if (!res.ok) {
@@ -193,15 +202,22 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       return;
     }
 
+    const hostName = res.room.host || res.room.homeUsername;
+    const hostOvr = res.room.hostOvr || res.room.homeOvr || 120;
+    const hostLineup =
+      Array.isArray(res.room.homeLineup) && res.room.homeLineup.length > 0
+        ? res.room.homeLineup
+        : myLineup;
+
     launchedRef.current = true;
     setH2hPanel('none');
     onStartMatch('h2h', {
       roomId: res.room.roomId,
       role: 'guest',
       localUsername: currentUsername,
-      opponentUsername: res.room.homeUsername,
-      opponentOvr: res.room.homeOvr || 120,
-      opponentLineup: res.room.homeLineup,
+      opponentUsername: hostName,
+      opponentOvr: hostOvr,
+      opponentLineup: hostLineup,
     });
   };
 
@@ -213,11 +229,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full max-w-5xl mx-auto px-8 py-4 flex flex-col justify-between overflow-hidden text-white animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-5xl mx-auto px-4 sm:px-8 py-4 pb-24 flex flex-col gap-5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Division Rank Header */}
-      <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border border-amber-500/40 px-6 py-3 flex items-center justify-between shadow-xl">
+      <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border border-amber-500/40 px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400 shrink-0">
             <Trophy className="w-5 h-5" />
           </div>
           <div>
@@ -225,7 +241,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
             <h3 className="text-sm font-black text-white">{divisionRank.name}</h3>
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
           <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-2.5 py-1 rounded-lg text-[11px] font-bold text-purple-200">
             <ArrowUpCircle className="w-3.5 h-3.5 text-purple-300" />
             <span>Win: +100 Rank-Up Pts</span>
@@ -244,11 +260,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       </div>
 
       {/* Main Mode Cards */}
-      <div className="grid grid-cols-12 gap-5 my-auto">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 my-auto">
         {/* VS Attack Card */}
         <div
           onClick={() => onStartMatch('vs_attack')}
-          className="col-span-5 rounded-2xl bg-gradient-to-br from-amber-950/60 via-slate-900 to-slate-900 border border-amber-500/50 p-5 cursor-pointer group hover:border-amber-400 transition-all shadow-[0_0_20px_rgba(251,191,36,0.15)] flex flex-col justify-between"
+          className="md:col-span-5 rounded-2xl bg-gradient-to-br from-amber-950/60 via-slate-900 to-slate-900 border border-amber-500/50 p-5 cursor-pointer group hover:border-amber-400 transition-all shadow-[0_0_20px_rgba(251,191,36,0.15)] flex flex-col justify-between"
         >
           <div className="flex items-start justify-between">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-400 group-hover:scale-110 transition-transform">
@@ -266,10 +282,10 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
         </div>
 
         {/* Head-to-Head (H2H) Modes Panel */}
-        <div className="col-span-7 rounded-2xl bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-900 border border-cyan-500/50 p-5 shadow-[0_0_24px_rgba(6,182,212,0.16)] flex flex-col justify-between gap-3">
+        <div className="md:col-span-7 rounded-2xl bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-900 border border-cyan-500/50 p-5 shadow-[0_0_24px_rgba(6,182,212,0.16)] flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-400">
+              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-400 shrink-0">
                 <Play className="w-5 h-5" />
               </div>
               <div>
@@ -281,7 +297,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 mt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-1">
             {/* Play vs AI */}
             <button
               type="button"
@@ -341,8 +357,8 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
       {/* Online Matchmaking / Friend Code Modal */}
       {h2hPanel !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#0b1120] border border-cyan-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-cyan-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative my-auto">
             <button
               type="button"
               onClick={cancelWaiting}
@@ -362,23 +378,29 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                 <p className="text-xs text-slate-300 mt-1">{waitingLabel}</p>
 
                 {h2hPanel === 'friend' && (
-                  <div className="my-4 bg-slate-950 border border-amber-400/50 rounded-2xl px-5 py-4 flex items-center justify-center gap-4">
-                    <span className="text-4xl font-black font-mono tracking-[0.25em] text-amber-300">
+                  <div className="my-4 bg-slate-950 border border-amber-400/50 rounded-2xl px-4 py-4 flex items-center justify-center gap-3 sm:gap-4">
+                    <span className="text-3xl sm:text-4xl font-black font-mono tracking-[0.25em] text-amber-300">
                       {waitingRoomId}
                     </span>
                     <button
                       type="button"
                       onClick={copyRoomCode}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center gap-1 text-cyan-300"
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center gap-1.5 text-cyan-300 shrink-0"
                     >
                       {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedCode ? 'Copied' : 'Copy'}
+                      {copiedCode ? 'Copied' : 'Copy Code'}
                     </button>
                   </div>
                 )}
 
+                {statusError && (
+                  <p className="mt-3 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/40 rounded-xl px-3 py-2">
+                    {statusError}
+                  </p>
+                )}
+
                 <p className="text-[11px] text-cyan-300/80 mt-2">
-                  Waiting for opponent to connect...
+                  Waiting for opponent to join...
                 </p>
 
                 <button
@@ -394,7 +416,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                 <Loader2 className="w-8 h-8 animate-spin text-cyan-400 mx-auto mb-3" />
                 <h3 className="text-base font-black uppercase">Connecting to Quick Match...</h3>
                 {statusError && (
-                  <p className="mt-3 text-xs text-red-300 bg-red-500/15 border border-red-400/40 rounded-xl px-3 py-2">
+                  <p className="mt-3 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/40 rounded-xl px-3 py-2">
                     {statusError}
                   </p>
                 )}
@@ -419,8 +441,9 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                   type="button"
                   onClick={handleCreateFriendRoom}
                   disabled={busy}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg hover:brightness-110 transition-all disabled:opacity-60"
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg hover:brightness-110 transition-all disabled:opacity-60 flex items-center justify-center gap-2"
                 >
+                  {busy && <Loader2 className="w-4 h-4 animate-spin" />}
                   {busy ? 'Creating Room...' : 'Create 4-Digit Room Code'}
                 </button>
 
@@ -436,23 +459,37 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                     inputMode="numeric"
                     maxLength={4}
                     value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    onChange={(e) => {
+                      setStatusError(null);
+                      setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    }}
                     placeholder="4-digit code"
                     className="flex-1 bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-4 py-2.5 text-center font-mono text-lg font-black tracking-[0.25em] text-white outline-none"
                   />
                   <button
                     type="submit"
-                    disabled={busy || joinCode.length !== 4}
-                    className="px-5 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs uppercase tracking-wider disabled:opacity-50"
+                    disabled={busy || joinCode.trim().length !== 4}
+                    className="px-5 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-1.5"
                   >
+                    {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     Join
                   </button>
                 </form>
 
                 {statusError && (
-                  <p className="mt-3 text-xs text-red-300 bg-red-500/15 border border-red-400/40 rounded-xl px-3 py-2">
-                    {statusError}
-                  </p>
+                  <div
+                    role="alert"
+                    className="mt-3 text-xs font-bold text-red-200 bg-red-500/20 border border-red-400/50 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-lg"
+                  >
+                    <span>{statusError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setStatusError(null)}
+                      className="text-red-300 hover:text-white shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
             )}

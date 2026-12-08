@@ -190,10 +190,10 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full max-w-6xl mx-auto px-6 py-2.5 flex flex-col gap-3 overflow-hidden text-white select-none animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Header with Live Event Shards Balance Counter & Sub-Tabs */}
-      <div className="flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
           <div>
             <h2 className="text-lg font-black tracking-tight flex items-center gap-2 uppercase leading-none">
               <Star className="w-4 h-4 text-cyan-400 fill-cyan-400" />
@@ -369,7 +369,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-16">
+          <div className="flex-1 pr-1 pb-6">
             {filteredGalleryEntries.length === 0 ? (
               <div className="h-full min-h-[220px] rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col items-center justify-center p-8 text-center text-slate-400 text-sm">
                 <p className="font-bold text-slate-200">No players match your filters</p>
@@ -381,7 +381,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                 {filteredGalleryEntries.map(({ offer, player }) => {
               const isClaimed = claimedOfferIds.includes(offer.id);
               const canAfford = shards >= offer.shardCost;
@@ -437,9 +437,9 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
         </div>
       ) : (
         /* TAB 2: CONVERT UNUSED / DUPLICATE PLAYERS TO EVENT SHARDS */
-        <div className="flex-1 min-h-0 flex flex-col gap-2.5 pb-16">
+        <div className="flex-1 flex flex-col gap-2.5 pb-6">
           {/* Rate Info & Bulk Quick Selectors */}
-          <div className="rounded-xl bg-[#0a101d] border border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3 shrink-0">
+          <div className="rounded-xl bg-[#0a101d] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2 text-[11px] text-slate-300">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>
@@ -451,7 +451,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 onClick={() => setSelectedConvertIds(duplicateIds)}
                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 whitespace-nowrap"
@@ -478,7 +478,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
           </div>
 
           {/* Convertible Spare Players Grid */}
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+          <div className="flex-1 pr-1">
             {convertibleItems.length === 0 ? (
               <div className="h-full rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col items-center justify-center p-8 text-center text-slate-400 text-sm">
                 <p className="font-bold text-slate-200">No unused spare players in My Club</p>
@@ -487,7 +487,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
                 {convertibleItems.map((item) => {
                   const isSelected = selectedConvertIds.includes(item.instanceId);
                   const isDupe = duplicateIds.includes(item.instanceId);

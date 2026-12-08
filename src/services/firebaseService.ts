@@ -97,12 +97,16 @@ export interface NetMatchState {
 export interface OnlineRoomRecord {
   roomId: string;
   mode: 'quick' | 'friend';
-  status: 'waiting' | 'active' | 'finished';
+  status: 'waiting' | 'playing' | 'active' | 'finished';
   createdAt: number;
+  host?: string;
+  hostOvr?: number;
   homeUsername: string;
   homeOvr: number;
   homeLineup: MatchPlayerSpec[];
   homeConnected: boolean;
+  guest?: string;
+  guestOvr?: number;
   awayUsername?: string;
   awayOvr?: number;
   awayLineup?: MatchPlayerSpec[];
@@ -389,6 +393,20 @@ export async function syncUserProfileToCloud(
 
 // ---------- ONLINE H2H MATCHMAKING & ROOMS (matches/{roomId}) ----------
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function createFriendMatchRoom(
   hostUsername: string,
   hostOvr: number,
@@ -398,7 +416,11 @@ export async function createFriendMatchRoom(
     let chosenCode = '';
     for (let attempt = 0; attempt < 8; attempt++) {
       const candidate = String(Math.floor(1000 + Math.random() * 9000));
-      const snap = await get(ref(db, `matches/${candidate}`));
+      const snap = await withTimeout(
+        get(ref(db, `matches/${candidate}`)),
+        7000,
+        'Firebase is unreachable. Please check your connection and try again.'
+      );
       const existing = snap.val() as OnlineRoomRecord | null;
       const isStale =
         existing &&
@@ -417,6 +439,8 @@ export async function createFriendMatchRoom(
       mode: 'friend',
       status: 'waiting',
       createdAt: Date.now(),
+      host: hostUsername,
+      hostOvr,
       homeUsername: hostUsername,
       homeOvr: hostOvr,
       homeLineup: hostLineup,
@@ -424,13 +448,17 @@ export async function createFriendMatchRoom(
       awayConnected: false,
     };
 
-    await set(ref(db, `matches/${chosenCode}`), roomData);
+    await withTimeout(
+      set(ref(db, `matches/${chosenCode}`), roomData),
+      7000,
+      'Firebase is unreachable. Unable to create room.'
+    );
     await onDisconnect(ref(db, `matches/${chosenCode}/homeConnected`)).set(false);
     return { ok: true, roomId: chosenCode };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Failed to create friend match room.',
+      error: err instanceof Error ? err.message : 'Firebase is unreachable. Failed to create room.',
     };
   }
 }
@@ -451,30 +479,48 @@ export async function joinFriendMatchRoom(
 
   try {
     const roomRef = ref(db, `matches/${code}`);
-    const tx = await runTransaction(roomRef, (current: OnlineRoomRecord | null) => {
-      if (!current || current.status !== 'waiting' || current.awayUsername || !current.homeConnected) {
-        return; // abort
-      }
-      return {
-        ...current,
-        status: 'active',
-        awayUsername: guestUsername,
-        awayOvr: guestOvr,
-        awayLineup: guestLineup,
-        awayConnected: true,
-      };
-    });
-
-    if (!tx.committed || !tx.snapshot.exists()) {
-      return { ok: false, error: 'Room not found, expired, or already full.' };
+    const snap = await withTimeout(
+      get(roomRef),
+      7000,
+      'Firebase is unreachable. Please check your connection and try again.'
+    );
+    if (!snap.exists()) {
+      return { ok: false, error: 'Room not found' };
     }
 
+    const existing = snap.val() as OnlineRoomRecord;
+    if (existing.status !== 'waiting') {
+      return { ok: false, error: 'Room not found or match already started.' };
+    }
+
+    const updates = {
+      guest: guestUsername,
+      guestOvr,
+      awayUsername: guestUsername,
+      awayOvr: guestOvr,
+      awayLineup: guestLineup,
+      awayConnected: true,
+      status: 'playing' as const,
+    };
+
+    await withTimeout(
+      update(roomRef, updates),
+      7000,
+      'Firebase is unreachable. Unable to join room.'
+    );
     await onDisconnect(ref(db, `matches/${code}/awayConnected`)).set(false);
-    return { ok: true, room: tx.snapshot.val() as OnlineRoomRecord };
+    return {
+      ok: true,
+      room: {
+        ...existing,
+        ...updates,
+        roomId: existing.roomId || code,
+      },
+    };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Failed to join room.',
+      error: err instanceof Error ? err.message : 'Firebase is unreachable. Failed to join room.',
     };
   }
 }
@@ -571,11 +617,18 @@ export function attachRoomPresence(roomId: string, role: 'host' | 'guest'): () =
 
 export function subscribeMatchRoom(
   roomId: string,
-  callback: (room: OnlineRoomRecord | null) => void
+  callback: (room: OnlineRoomRecord | null) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
-  return onValue(ref(db, `matches/${roomId}`), (snap) => {
-    callback(snap.exists() ? (snap.val() as OnlineRoomRecord) : null);
-  });
+  return onValue(
+    ref(db, `matches/${roomId}`),
+    (snap) => {
+      callback(snap.exists() ? (snap.val() as OnlineRoomRecord) : null);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
 }
 
 export async function publishHostState(roomId: string, state: NetMatchState): Promise<void> {

@@ -935,7 +935,13 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#04060b] text-white flex flex-col font-sans select-none relative">
+    <div
+      className={
+        activeMatchMode
+          ? 'h-[100dvh] w-screen overflow-hidden touch-none select-none bg-[#04060b] text-white flex flex-col font-sans relative'
+          : 'min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#04060b] text-white flex flex-col font-sans relative'
+      }
+    >
       {/* Top Currency Bar - hidden during active 3D match */}
       {!activeMatchMode && (
         <TopBar
@@ -956,15 +962,21 @@ export default function App() {
       {!activeMatchMode && currentScreen !== 'home' && (
         <button
           onClick={() => setCurrentScreen('home')}
-          className="absolute top-3 left-6 z-50 flex items-center gap-2 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-4 py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
+          className="fixed top-3 left-3 sm:left-6 z-50 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
         >
           <Home className="w-4 h-4" />
-          <span className="text-xs font-black uppercase tracking-wider">Home</span>
+          <span className="text-xs font-black uppercase tracking-wider hidden sm:inline">Home</span>
         </button>
       )}
 
       {/* Main Content Viewport */}
-      <main className="flex-1 overflow-hidden flex flex-col pt-12">
+      <main
+        className={
+          activeMatchMode
+            ? 'flex-1 overflow-hidden flex flex-col'
+            : 'flex-1 min-h-[100dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] flex flex-col pt-20 sm:pt-14 pb-24'
+        }
+      >
         {currentScreen === 'home' && (
           <HomeScreen
             onNavigate={setCurrentScreen}

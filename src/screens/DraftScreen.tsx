@@ -196,9 +196,9 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
   const spotlightStars = poolAPlayers.slice(0, 3);
 
   return (
-    <div className="h-full w-full max-w-6xl mx-auto px-6 py-2.5 flex flex-col justify-between overflow-hidden text-white select-none animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-4 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Header Row */}
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
@@ -216,7 +216,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
           <button
             onClick={() => setShowPoolsModal(true)}
             className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
@@ -261,9 +261,9 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
       )}
 
       {/* Main Content Split */}
-      <div className="grid grid-cols-12 gap-4 my-auto items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 my-auto items-stretch">
         {/* Left: Featured Pool Spotlight & Odds Summary */}
-        <div className="col-span-7 rounded-2xl bg-gradient-to-br from-[#0d172a] via-slate-950 to-[#070b14] border border-slate-800 p-4 flex flex-col justify-between relative overflow-hidden">
+        <div className="lg:col-span-7 rounded-2xl bg-gradient-to-br from-[#0d172a] via-slate-950 to-[#070b14] border border-slate-800 p-4 flex flex-col justify-between relative overflow-hidden">
           <div className="flex items-center justify-between relative z-10">
             <div>
               <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
@@ -283,16 +283,16 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
           </div>
 
           {/* 3 Spotlight Cards */}
-          <div className="flex items-center justify-center gap-4 my-2 relative z-10">
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-2 sm:gap-4 my-2 relative z-10">
             {spotlightStars.map((star) => (
-              <div key={star.id} className="scale-[0.9] origin-center">
+              <div key={star.id} className="scale-[0.85] sm:scale-[0.9] origin-center">
                 <PlayerCard player={star} size="sm" />
               </div>
             ))}
           </div>
 
           {/* Drop Rate Strip */}
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-white/10 relative z-10 text-xs tabular-nums">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-white/10 relative z-10 text-xs tabular-nums">
             <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 px-3 py-1.5 flex items-center justify-between">
               <div>
                 <div className="text-[10px] font-black text-amber-300 uppercase">Pool A</div>
@@ -320,7 +320,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
         </div>
 
         {/* Right: Pity Guarantee Counters & Draw Buttons */}
-        <div className="col-span-5 rounded-2xl bg-[#0a101d] border border-slate-800 p-4 flex flex-col justify-between gap-3">
+        <div className="lg:col-span-5 rounded-2xl bg-[#0a101d] border border-slate-800 p-4 flex flex-col justify-between gap-3">
           {/* Pity Gauges */}
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
@@ -458,7 +458,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                     </span>
                     <span className="text-xs font-mono font-bold text-amber-400">1.5% Drop Rate</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
                     {poolAPlayers.map((p) => (
                       <div key={p.id} className="flex justify-center">
                         <PlayerCard player={p} size="sm" />
@@ -476,7 +476,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                     </span>
                     <span className="text-xs font-mono font-bold text-cyan-400">18.5% Drop Rate</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
                     {poolBPlayers.map((p) => (
                       <div key={p.id} className="flex justify-center">
                         <PlayerCard player={p} size="sm" />
@@ -494,7 +494,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                     </span>
                     <span className="text-xs font-mono font-bold text-slate-300">80% Drop Rate</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
                     {poolCPlayers.map((p) => (
                       <div key={p.id} className="flex justify-center">
                         <PlayerCard player={p} size="sm" />
@@ -561,7 +561,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                 No unequipped spare cards available to exchange right now. Draft more players first!
               </div>
             ) : (
-              <div className="grid grid-cols-5 gap-3 overflow-y-auto pr-1 py-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] pr-1 py-1">
                 {unequippedItems.map((item) => {
                   const isSelected = selectedExchangeIds.includes(item.instanceId);
                   const isDupe = duplicateInstanceIds.includes(item.instanceId);

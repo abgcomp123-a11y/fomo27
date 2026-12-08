@@ -29,9 +29,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full max-w-6xl mx-auto px-8 pt-14 pb-20 flex items-center justify-between gap-8 overflow-hidden select-none animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 pb-24 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-5 lg:gap-8 overflow-y-auto [-webkit-overflow-scrolling:touch] animate-in fade-in duration-300">
       {/* Left-Side Featured Event Spotlight Banner */}
-      <div className="w-[45%] h-full max-h-[380px] rounded-3xl bg-gradient-to-br from-indigo-950 via-slate-900 to-[#070b14] border border-indigo-500/40 p-6 flex flex-col justify-between shadow-[0_0_30px_rgba(99,102,241,0.2)] relative overflow-hidden group">
+      <div className="w-full lg:w-[45%] min-h-[300px] lg:h-[380px] rounded-3xl bg-gradient-to-br from-indigo-950 via-slate-900 to-[#070b14] border border-indigo-500/40 p-5 sm:p-6 flex flex-col justify-between gap-4 shadow-[0_0_30px_rgba(99,102,241,0.2)] relative overflow-hidden group">
         <div className="absolute -right-10 -bottom-10 w-48 h-48 bg-indigo-500/15 rounded-full blur-2xl group-hover:bg-indigo-500/25 transition-all" />
         <div className="relative z-10">
           <div className="flex items-center gap-2 bg-indigo-500/20 px-3 py-1 rounded-full w-fit border border-indigo-500/40 mb-3">
@@ -86,11 +86,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </div>
 
       {/* Main Right-Center Action Grid */}
-      <div className="w-[52%] h-full max-h-[380px] flex flex-col gap-4 justify-between">
+      <div className="w-full lg:w-[52%] lg:h-[380px] flex flex-col gap-4 justify-between">
         {/* Large Top Box ('DRAFT') */}
         <div
           onClick={() => onNavigate('draft')}
-          className="relative w-full h-[58%] rounded-3xl bg-black border-2 border-slate-700/80 p-5 shadow-[0_0_35px_rgba(0,0,0,0.8)] cursor-pointer group hover:border-amber-400 transition-all flex flex-col justify-between overflow-hidden"
+          className="relative w-full min-h-[195px] lg:h-[58%] rounded-3xl bg-black border-2 border-slate-700/80 p-5 shadow-[0_0_35px_rgba(0,0,0,0.8)] cursor-pointer group hover:border-amber-400 transition-all flex flex-col justify-between gap-3 overflow-hidden"
         >
           <div className="absolute inset-0 bg-gradient-to-r from-amber-500/5 via-transparent to-transparent pointer-events-none" />
           <div className="flex items-center justify-between relative z-10">
@@ -99,7 +99,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
 
           {/* Three prominent player card silhouettes inside labeled 124, 123, and 122 */}
-          <div className="flex items-center justify-center gap-6 relative z-10 my-auto">
+          <div className="flex items-center justify-center gap-3 sm:gap-6 relative z-10 my-auto">
             {/* Card 124 */}
             <div className="w-24 h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-amber-400/80 shadow-[0_0_15px_rgba(251,191,36,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
               <span className="text-sm font-black font-mono text-amber-300">124</span>

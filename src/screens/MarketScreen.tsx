@@ -77,8 +77,8 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
   }, [userInventory, playerMap, sellQuery]);
 
   return (
-    <div className="h-full w-full max-w-6xl mx-auto px-6 py-2.5 flex flex-col gap-2.5 overflow-hidden text-white animate-in fade-in duration-300">
-      <div className="flex items-center justify-between shrink-0">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-2.5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div>
           <h2 className="text-lg font-black tracking-tight flex items-center gap-2">
             <StoreIcon className="w-4 h-4 text-amber-400" /> TRANSFER MARKET
@@ -232,7 +232,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-16">
+          <div className="flex-1 pr-1 pb-6">
             {filteredListings.length === 0 ? (
               <div className="h-full min-h-[220px] rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col items-center justify-center p-8 text-center text-slate-400 text-sm">
                 <p className="font-bold text-slate-200">No transfer listings match your filters</p>
@@ -244,7 +244,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                 {filteredListings.map(({ listing, player }) => {
                   const canAfford = coins >= listing.price;
                   return (
@@ -301,8 +301,8 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             />
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-16">
-            <div className="grid grid-cols-5 gap-3">
+          <div className="flex-1 pr-1 pb-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
               {filteredSellItems.map(({ item, player }) => {
                 const priceVal = listingPrice[item.instanceId] || Math.round(player.marketValue * 0.9).toString();
                 return (
