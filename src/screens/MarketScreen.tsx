@@ -77,7 +77,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
   }, [userInventory, playerMap, sellQuery]);
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-2.5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-28 flex flex-col gap-2.5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div>
           <h2 className="text-lg font-black tracking-tight flex items-center gap-2">
@@ -87,10 +87,10 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             Browse top-rated stars or filter by name, OVR, club, position, and rarity
           </p>
         </div>
-        <div className="flex bg-slate-900 border border-slate-800 p-1 rounded-xl">
+        <div className="flex overflow-x-auto gap-1.5 whitespace-nowrap bg-slate-900 border border-slate-800 p-1 rounded-xl max-w-full">
           <button
             onClick={() => setActiveTab('buy')}
-            className={`px-3 py-1 text-xs font-bold rounded-lg transition-all ${
+            className={`px-3 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all shrink-0 ${
               activeTab === 'buy' ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -98,7 +98,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
           </button>
           <button
             onClick={() => setActiveTab('sell')}
-            className={`px-3 py-1 text-xs font-bold rounded-lg transition-all ${
+            className={`px-3 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all shrink-0 ${
               activeTab === 'sell' ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -126,7 +126,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         <div className="flex-1 min-h-0 flex flex-col gap-2.5">
           {/* Search & Multi-Criteria Filter Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-2">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <div className="relative w-full sm:flex-1 sm:min-w-[180px] sm:max-w-xs">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
               <input
                 type="text"
@@ -244,7 +244,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                 {filteredListings.map(({ listing, player }) => {
                   const canAfford = coins >= listing.price;
                   return (
@@ -302,7 +302,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
           </div>
 
           <div className="flex-1 pr-1 pb-6">
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               {filteredSellItems.map(({ item, player }) => {
                 const priceVal = listingPrice[item.instanceId] || Math.round(player.marketValue * 0.9).toString();
                 return (

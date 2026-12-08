@@ -45,7 +45,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 pb-24 flex flex-col justify-center gap-5 animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 pt-3 pb-28 overflow-y-auto [-webkit-overflow-scrolling:touch] flex flex-col justify-start lg:justify-center gap-5 animate-in fade-in duration-300">
       {rejoinMatch && (
         <div className="w-full rounded-2xl bg-gradient-to-r from-emerald-950/90 via-cyan-950/90 to-slate-900 border-2 border-emerald-400/70 px-4 sm:px-6 py-3.5 shadow-[0_0_28px_rgba(16,185,129,0.28)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -161,30 +161,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
 
           {/* Three prominent player card silhouettes inside labeled 124, 123, and 122 */}
-          <div className="flex items-center justify-center gap-3 sm:gap-6 relative z-10 my-auto">
+          <div className="flex items-center justify-center gap-2 sm:gap-6 relative z-10 my-auto">
             {/* Card 124 */}
-            <div className="w-24 h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-amber-400/80 shadow-[0_0_15px_rgba(251,191,36,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
+            <div className="w-20 sm:w-24 h-28 sm:h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-amber-400/80 shadow-[0_0_15px_rgba(251,191,36,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
               <span className="text-sm font-black font-mono text-amber-300">124</span>
-              <div className="w-10 h-14 bg-slate-700/60 rounded-lg flex items-center justify-center shadow-inner">
-                <Shield className="w-6 h-6 text-amber-400/80" />
+              <div className="w-9 h-12 sm:w-10 sm:h-14 bg-slate-700/60 rounded-lg flex items-center justify-center shadow-inner">
+                <Shield className="w-5 h-5 sm:w-6 sm:h-6 text-amber-400/80" />
               </div>
               <span className="text-[8px] font-bold text-slate-400 uppercase">ICON</span>
             </div>
 
             {/* Card 123 */}
-            <div className="w-24 h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-cyan-400/80 shadow-[0_0_15px_rgba(6,182,212,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
+            <div className="w-20 sm:w-24 h-28 sm:h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-cyan-400/80 shadow-[0_0_15px_rgba(6,182,212,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
               <span className="text-sm font-black font-mono text-cyan-300">123</span>
-              <div className="w-10 h-14 bg-slate-700/60 rounded-lg flex items-center justify-center shadow-inner">
-                <Shield className="w-6 h-6 text-cyan-400/80" />
+              <div className="w-9 h-12 sm:w-10 sm:h-14 bg-slate-700/60 rounded-lg flex items-center justify-center shadow-inner">
+                <Shield className="w-5 h-5 sm:w-6 sm:h-6 text-cyan-400/80" />
               </div>
               <span className="text-[8px] font-bold text-slate-400 uppercase">TOTY</span>
             </div>
 
             {/* Card 122 */}
-            <div className="w-24 h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-indigo-400/80 shadow-[0_0_15px_rgba(99,102,241,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
+            <div className="w-20 sm:w-24 h-28 sm:h-32 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-indigo-400/80 shadow-[0_0_15px_rgba(99,102,241,0.3)] flex flex-col items-center justify-between p-2 group-hover:scale-105 transition-transform">
               <span className="text-sm font-black font-mono text-indigo-300">122</span>
-              <div className="w-10 h-14 bg-slate-700/60 rounded-lg flex items-center justify-center shadow-inner">
-                <Shield className="w-6 h-6 text-indigo-400/80" />
+              <div className="w-9 h-12 sm:w-10 sm:h-14 bg-slate-700/60 rounded-lg flex items-center justify-center shadow-inner">
+                <Shield className="w-5 h-5 sm:w-6 sm:h-6 text-indigo-400/80" />
               </div>
               <span className="text-[8px] font-bold text-slate-400 uppercase">UCL</span>
             </div>
@@ -192,20 +192,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
 
         {/* Two Side-by-Side Bottom Boxes */}
-        <div className="w-full h-[38%] grid grid-cols-2 gap-4">
+        <div className="w-full h-auto lg:h-[38%] grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
           {/* MY CLUB BOX */}
           <div
             onClick={() => onNavigate('myclub')}
-            className="relative rounded-3xl bg-black border-2 border-slate-700/80 p-4 cursor-pointer group hover:border-cyan-400 transition-all flex items-center justify-between overflow-hidden shadow-[0_0_20px_rgba(0,0,0,0.8)]"
+            className="relative rounded-3xl bg-black border-2 border-slate-700/80 p-4 cursor-pointer group hover:border-cyan-400 transition-all flex items-center justify-between gap-3 overflow-hidden shadow-[0_0_20px_rgba(0,0,0,0.8)]"
           >
-            <div>
+            <div className="min-w-0">
               <h3 className="text-xs font-black text-white tracking-wider uppercase">MY CLUB</h3>
               <p className="text-[10px] font-mono text-slate-400 mt-1">
                 Base {teamOvrBreakdown.avgBaseOvr} + Rank +{teamOvrBreakdown.avgRankBonus}
               </p>
             </div>
             {/* Shield badge displaying Team OVR */}
-            <div className="absolute right-6 top-1/2 -translate-y-1/2 w-14 h-14 bg-gradient-to-b from-cyan-500/20 to-slate-900 border border-cyan-400/60 flex flex-col items-center justify-center shadow-[0_0_15px_rgba(6,182,212,0.3)] group-hover:scale-110 transition-transform rounded-xl">
+            <div className="w-14 h-14 shrink-0 bg-gradient-to-b from-cyan-500/20 to-slate-900 border border-cyan-400/60 flex flex-col items-center justify-center shadow-[0_0_15px_rgba(6,182,212,0.3)] group-hover:scale-110 transition-transform rounded-xl">
               <span className="text-[8px] font-extrabold text-cyan-300 tracking-tighter">OVR</span>
               <span className="text-sm font-black font-mono text-cyan-400 leading-none">{teamOvr}</span>
             </div>
@@ -214,13 +214,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           {/* PLAY BOX */}
           <div
             onClick={() => onNavigate('play')}
-            className="relative rounded-3xl bg-black border-2 border-slate-700/80 p-4 cursor-pointer group hover:border-amber-400 transition-all flex items-center justify-between overflow-hidden shadow-[0_0_20px_rgba(0,0,0,0.8)]"
+            className="relative rounded-3xl bg-black border-2 border-slate-700/80 p-4 cursor-pointer group hover:border-amber-400 transition-all flex items-center justify-between gap-3 overflow-hidden shadow-[0_0_20px_rgba(0,0,0,0.8)]"
           >
             <div>
               <h3 className="text-xs font-black text-white tracking-wider uppercase">PLAY</h3>
+              <p className="text-[10px] text-slate-400 mt-1">VSA · H2H · Friend</p>
             </div>
-            {/* Soccer ball icon in center */}
-            <div className="absolute right-8 top-1/2 -translate-y-1/2 w-12 h-12 bg-white/10 rounded-full border border-white/20 flex items-center justify-center group-hover:scale-110 transition-transform shadow-inner">
+            {/* Soccer ball icon */}
+            <div className="w-12 h-12 shrink-0 bg-white/10 rounded-full border border-white/20 flex items-center justify-center group-hover:scale-110 transition-transform shadow-inner">
               <div className="w-7 h-7 rounded-full bg-white flex items-center justify-center text-slate-950 font-black text-xs shadow-md">
                 ⚽
               </div>

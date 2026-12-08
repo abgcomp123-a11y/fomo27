@@ -190,10 +190,10 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-28 flex flex-col gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Header with Live Event Shards Balance Counter & Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4 max-w-full">
           <div>
             <h2 className="text-lg font-black tracking-tight flex items-center gap-2 uppercase leading-none">
               <Star className="w-4 h-4 text-cyan-400 fill-cyan-400" />
@@ -204,10 +204,10 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 p-1 rounded-xl">
+          <div className="flex overflow-x-auto gap-1.5 whitespace-nowrap items-center bg-slate-900/90 border border-slate-800 p-1 rounded-xl max-w-full">
             <button
               onClick={() => setActiveTab('gallery')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap ${
+              className={`px-3 py-2 rounded-lg text-xs sm:text-sm font-black uppercase tracking-wider transition-all shrink-0 ${
                 activeTab === 'gallery'
                   ? 'bg-gradient-to-r from-cyan-500 to-blue-500 text-slate-950 shadow-md'
                   : 'text-slate-400 hover:text-white'
@@ -217,14 +217,14 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
             </button>
             <button
               onClick={() => setActiveTab('convert')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all whitespace-nowrap ${
+              className={`px-3 py-2 rounded-lg text-xs sm:text-sm font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shrink-0 ${
                 activeTab === 'convert'
                   ? 'bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-md'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
-              Convert Players to Shards ({convertibleItems.length})
+              Convert Players ({convertibleItems.length})
             </button>
           </div>
         </div>
@@ -291,7 +291,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
         /* TAB 1: SHARD EXCHANGE GALLERY (Top Players Default + Full Search & Filters) */
         <div className="flex-1 min-h-0 flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 bg-slate-900/60 border border-slate-800/80 rounded-xl px-3 py-2">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <div className="relative w-full sm:flex-1 sm:min-w-[180px] sm:max-w-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -381,7 +381,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {filteredGalleryEntries.map(({ offer, player }) => {
               const isClaimed = claimedOfferIds.includes(offer.id);
               const canAfford = shards >= offer.shardCost;
@@ -451,10 +451,10 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex overflow-x-auto gap-1.5 whitespace-nowrap max-w-full shrink-0">
               <button
                 onClick={() => setSelectedConvertIds(duplicateIds)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 whitespace-nowrap"
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-amber-300 shrink-0"
               >
                 Select Duplicates ({duplicateIds.length})
               </button>
@@ -464,13 +464,13 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
                     convertibleItems.filter((i) => i.player.ovr < 118).map((i) => i.instanceId)
                   )
                 }
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 whitespace-nowrap"
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-slate-200 shrink-0"
               >
                 Select Base (&lt;118)
               </button>
               <button
                 onClick={() => setSelectedConvertIds([])}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-400 whitespace-nowrap"
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-slate-400 shrink-0"
               >
                 Clear
               </button>
@@ -487,7 +487,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                 {convertibleItems.map((item) => {
                   const isSelected = selectedConvertIds.includes(item.instanceId);
                   const isDupe = duplicateIds.includes(item.instanceId);
@@ -530,7 +530,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
           </div>
 
           {/* Bottom Convert Confirmation Bar */}
-          <div className="rounded-xl bg-[#0a101d] border border-slate-800 px-4 py-2.5 flex items-center justify-between shrink-0">
+          <div className="rounded-xl bg-[#0a101d] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
             <span className="text-xs text-slate-300 tabular-nums">
               Selected:{' '}
               <strong className="text-white">{selectedConvertIds.length}</strong> player
@@ -539,7 +539,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
             <button
               disabled={selectedConvertIds.length === 0}
               onClick={handleConfirmConvert}
-              className={`px-5 py-2 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 transition-all tabular-nums ${
+              className={`px-4 sm:px-5 py-2 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 transition-all tabular-nums ${
                 selectedConvertIds.length > 0
                   ? 'bg-gradient-to-r from-cyan-400 to-blue-500 hover:brightness-110 text-slate-950 shadow-[0_0_18px_rgba(34,211,238,0.3)]'
                   : 'bg-slate-800 text-slate-500 cursor-not-allowed'

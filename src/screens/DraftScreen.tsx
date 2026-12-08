@@ -196,7 +196,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
   const spotlightStars = poolAPlayers.slice(0, 3);
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-24 flex flex-col gap-4 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-2.5 pb-28 flex flex-col gap-4 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -411,21 +411,21 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
 
       {/* View Pools Modal */}
       {showPoolsModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
-          <div className="w-full max-w-5xl max-h-[86vh] bg-[#0b1220] border border-slate-700 rounded-2xl p-5 flex flex-col gap-3 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-3 sm:p-6">
+          <div className="w-[94vw] max-w-lg lg:max-w-5xl max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1220] border border-slate-700 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 shadow-2xl my-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
               <div>
                 <h3 className="text-base font-black text-white uppercase">Draft Reward Pools & Odds</h3>
                 <p className="text-xs text-slate-400">
                   Pool A: 1.5% (Pity 70) · Pool B: 18.5% (Pity 10) · Pool C: 80%
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex overflow-x-auto gap-1.5 whitespace-nowrap items-center max-w-full">
                 {(['ALL', 'A', 'B', 'C'] as const).map((tab) => (
                   <button
                     key={tab}
                     onClick={() => setPoolTab(tab)}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                    className={`px-3 py-2 text-xs sm:text-sm font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
                       poolTab === tab
                         ? 'bg-amber-500 text-slate-950'
                         : 'bg-slate-800 text-slate-300 hover:text-white'
@@ -442,14 +442,14 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                 ))}
                 <button
                   onClick={() => setShowPoolsModal(false)}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 ml-1"
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 ml-1 shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div className="overflow-y-auto pr-1 flex flex-col gap-4">
+            <div className="pr-1 flex flex-col gap-4">
               {(poolTab === 'ALL' || poolTab === 'A') && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
@@ -510,24 +510,24 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
 
       {/* Exchange Duplicates / Unwanted Cards Modal */}
       {showExchangeModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
-          <div className="w-full max-w-5xl max-h-[88vh] bg-[#0b1220] border border-amber-500/40 rounded-2xl p-5 flex flex-col gap-3 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-3 sm:p-6">
+          <div className="w-[94vw] max-w-lg lg:max-w-5xl max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1220] border border-amber-500/40 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 shadow-2xl my-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
               <div>
                 <h3 className="text-base font-black text-white uppercase flex items-center gap-2">
                   <ArrowRightLeft className="w-4 h-4 text-amber-400" />
                   Exchange Unwanted & Duplicate Cards
                 </h3>
                 <p className="text-xs text-slate-400 flex items-center gap-1.5 mt-0.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  Equipped Starting XI cards are protected. Current Star Shards: {shards.toLocaleString()}
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  Equipped Starting XI cards are protected. Star Shards: {shards.toLocaleString()}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex overflow-x-auto gap-1.5 whitespace-nowrap items-center max-w-full">
                 <button
                   onClick={() => setSelectedExchangeIds(duplicateInstanceIds)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 whitespace-nowrap shrink-0"
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-amber-300 whitespace-nowrap shrink-0"
                 >
                   Select Duplicates ({duplicateInstanceIds.length})
                 </button>
@@ -537,19 +537,19 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                       unequippedItems.filter((i) => i.player.ovr < 118).map((i) => i.instanceId)
                     )
                   }
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0"
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-slate-200 whitespace-nowrap shrink-0"
                 >
                   Select Pool C
                 </button>
                 <button
                   onClick={() => setSelectedExchangeIds([])}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-400 whitespace-nowrap shrink-0"
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm font-bold text-slate-400 whitespace-nowrap shrink-0"
                 >
                   Clear
                 </button>
                 <button
                   onClick={() => setShowExchangeModal(false)}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -561,7 +561,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
                 No unequipped spare cards available to exchange right now. Draft more players first!
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 overflow-y-auto [-webkit-overflow-scrolling:touch] pr-1 py-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 pr-1 py-1">
                 {unequippedItems.map((item) => {
                   const isSelected = selectedExchangeIds.includes(item.instanceId);
                   const isDupe = duplicateInstanceIds.includes(item.instanceId);
@@ -598,13 +598,13 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-white/10">
               <span className="text-xs text-slate-300 tabular-nums">
                 Selected: <strong className="text-white">{selectedExchangeIds.length}</strong> cards ·
                 Rate: 1 Pool C = 150 Shards (2 Pool C = 1 Voucher) · Pool B = 450 Shards / 1 Voucher · Pool A = 1,500 Shards / 3 Vouchers
               </span>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   disabled={selectedExchangeIds.length === 0}
                   onClick={() => handleConfirmExchange('shards')}

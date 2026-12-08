@@ -398,12 +398,58 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
   }
 }
 
+const STALE_ROOM_MAX_AGE_MS = 10 * 60 * 1000;
+
+export async function cleanupStaleMatches(): Promise<void> {
+  try {
+    const now = Date.now();
+    const [h2hRes, vsaRes] = await withTimeout(
+      Promise.allSettled([get(ref(db, 'matches')), get(ref(db, 'vsa_matches'))]),
+      5000,
+      'Cleanup timed out.'
+    );
+
+    const removals: Promise<void>[] = [];
+
+    const collectRemovals = (
+      basePath: 'matches' | 'vsa_matches',
+      res: PromiseSettledResult<Awaited<ReturnType<typeof get>>>
+    ) => {
+      if (res.status !== 'fulfilled' || !res.value.exists()) return;
+      const all = res.value.val() as Record<string, Record<string, unknown> | null>;
+      Object.entries(all).forEach(([roomKey, room]) => {
+        if (!room || typeof room !== 'object') {
+          removals.push(remove(ref(db, `${basePath}/${roomKey}`)).catch(() => undefined));
+          return;
+        }
+        const createdAt = typeof room.createdAt === 'number' ? room.createdAt : 0;
+        const isTooOld = now - createdAt > STALE_ROOM_MAX_AGE_MS;
+        const isFinished = room.status === 'finished';
+        const isAbandonedHost = room.homeConnected === false && !room.awayConnected;
+        if (isTooOld || isFinished || isAbandonedHost) {
+          removals.push(remove(ref(db, `${basePath}/${roomKey}`)).catch(() => undefined));
+        }
+      });
+    };
+
+    collectRemovals('matches', h2hRes);
+    collectRemovals('vsa_matches', vsaRes);
+
+    if (removals.length > 0) {
+      await Promise.allSettled(removals);
+    }
+  } catch {
+    // Best-effort stale cleanup; never block lobby or matchmaking flow
+  }
+}
+
 export async function createFriendMatchRoom(
   hostUsername: string,
   hostOvr: number,
   hostLineup: MatchPlayerSpec[]
 ): Promise<{ ok: true; roomId: string } | { ok: false; error: string }> {
   try {
+    await cleanupStaleMatches();
     let chosenCode = '';
     for (let attempt = 0; attempt < 8; attempt++) {
       const candidate = String(Math.floor(1000 + Math.random() * 9000));
@@ -469,6 +515,7 @@ export async function joinFriendMatchRoom(
   }
 
   try {
+    await cleanupStaleMatches();
     const roomRef = ref(db, `matches/${code}`);
     const snap = await withTimeout(
       get(roomRef),
@@ -526,6 +573,7 @@ export async function findOrCreateQuickMatch(
   | { ok: false; error: string }
 > {
   try {
+    await cleanupStaleMatches();
     const matchesSnap = await get(ref(db, 'matches'));
     const now = Date.now();
     const candidates: OnlineRoomRecord[] = [];
@@ -716,6 +764,7 @@ export async function createFriendVsaRoom(
   hostOvr: number
 ): Promise<{ ok: true; roomId: string } | { ok: false; error: string }> {
   try {
+    await cleanupStaleMatches();
     let chosenCode = '';
     for (let attempt = 0; attempt < 8; attempt++) {
       const candidate = String(Math.floor(1000 + Math.random() * 9000));
@@ -779,6 +828,7 @@ export async function joinFriendVsaRoom(
   }
 
   try {
+    await cleanupStaleMatches();
     const roomRef = ref(db, `vsa_matches/${code}`);
     const snap = await withTimeout(
       get(roomRef),
@@ -834,6 +884,7 @@ export async function findOrCreateQuickVsaMatch(
   | { ok: false; error: string }
 > {
   try {
+    await cleanupStaleMatches();
     const vsaSnap = await withTimeout(
       get(ref(db, 'vsa_matches')),
       7000,

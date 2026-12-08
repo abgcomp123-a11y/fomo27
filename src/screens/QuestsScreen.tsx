@@ -9,7 +9,7 @@ interface QuestsScreenProps {
 
 export const QuestsScreen: React.FC<QuestsScreenProps> = ({ quests, onClaimQuest }) => {
   return (
-    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-4 sm:px-6 py-3 pb-24 flex flex-col gap-4 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-3 sm:px-6 py-3 pb-28 flex flex-col gap-4 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-black tracking-tight flex items-center gap-2">
           <Trophy className="w-4 h-4 text-amber-400" /> QUESTS

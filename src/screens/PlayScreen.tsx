@@ -9,6 +9,7 @@ import {
 import { PLAYERS_DATABASE } from '../data/players';
 import { TeamOvrBreakdown, resolveSquadLineup } from '../utils/teamOvr';
 import {
+  cleanupStaleMatches,
   clearActiveMatchFromStorage,
   createFriendMatchRoom,
   createFriendVsaRoom,
@@ -91,8 +92,9 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   const vsaWaitingRoomRef = useRef<string | null>(null);
   vsaWaitingRoomRef.current = vsaWaitingRoomId;
 
-  // Clean up any waiting lobby room if user navigates away before match launches
+  // Purge stale H2H & VSA rooms immediately on entering Division Rivals, and clean up waiting rooms on unmount
   useEffect(() => {
+    void cleanupStaleMatches();
     return () => {
       if (waitingRoomRef.current && !launchedRef.current) {
         clearActiveMatchFromStorage();
@@ -420,7 +422,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-5xl mx-auto px-4 sm:px-8 py-4 pb-24 flex flex-col gap-5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 pb-28 flex flex-col gap-5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
       {/* Division Rank Header */}
       <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border border-amber-500/40 px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
         <div className="flex items-center gap-3">
@@ -617,8 +619,8 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
       {/* Online Matchmaking / Friend Code Modal */}
       {h2hPanel !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-4">
-          <div className="bg-[#0b1120] border border-cyan-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative my-auto">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-[#0b1120] border border-cyan-500/50 rounded-3xl p-5 sm:p-6 w-[94vw] max-w-lg max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] shadow-2xl text-white relative my-auto">
             <button
               type="button"
               onClick={cancelWaiting}
@@ -759,8 +761,8 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
       {/* Online VSA Matchmaking / Friend Code Modal */}
       {vsaPanel !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-4">
-          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative my-auto">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-5 sm:p-6 w-[94vw] max-w-lg max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] shadow-2xl text-white relative my-auto">
             <button
               type="button"
               onClick={cancelVsaWaiting}
@@ -901,8 +903,8 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
       {/* Guest Online Matchmaking Prompt */}
       {guestPromptOpen !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white relative">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-5 sm:p-6 w-[94vw] max-w-lg max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] shadow-2xl text-white relative my-auto">
             <button
               type="button"
               onClick={() => setGuestPromptOpen('none')}

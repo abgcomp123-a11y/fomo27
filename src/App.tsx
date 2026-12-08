@@ -1046,7 +1046,7 @@ export default function App() {
       className={
         activeMatchMode
           ? 'h-[100dvh] w-screen overflow-hidden touch-none select-none bg-[#04060b] text-white flex flex-col font-sans relative'
-          : 'min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#04060b] text-white flex flex-col font-sans relative'
+          : 'min-h-[100dvh] w-full max-w-full overflow-x-hidden overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#04060b] text-white flex flex-col font-sans relative'
       }
     >
       {/* Top Currency Bar - hidden during active 3D match */}
@@ -1065,14 +1065,14 @@ export default function App() {
         />
       )}
 
-      {/* Top-Left Home Button when inside sub-screens (hidden during active 3D match) */}
+      {/* Home Button when inside sub-screens (positioned above bottom nav on narrow phones so it never overlaps TopBar) */}
       {!activeMatchMode && currentScreen !== 'home' && (
         <button
           onClick={() => setCurrentScreen('home')}
-          className="fixed top-3 left-3 sm:left-6 z-50 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
+          className="fixed bottom-20 left-3 sm:bottom-auto sm:top-3 sm:left-6 z-40 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/95 backdrop-blur-md border border-amber-500/40 px-3 sm:px-4 py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
         >
           <Home className="w-4 h-4" />
-          <span className="text-xs font-black uppercase tracking-wider hidden sm:inline">Home</span>
+          <span className="text-xs font-black uppercase tracking-wider">Home</span>
         </button>
       )}
 
@@ -1081,7 +1081,7 @@ export default function App() {
         className={
           activeMatchMode
             ? 'flex-1 overflow-hidden flex flex-col'
-            : 'flex-1 min-h-[100dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] flex flex-col pt-20 sm:pt-14 pb-24'
+            : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto [-webkit-overflow-scrolling:touch] flex flex-col pt-28 sm:pt-16 pb-28'
         }
       >
         {currentScreen === 'home' && (

@@ -1715,9 +1715,6 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (isOnlineHost && onlineRef.current) {
           const rid = onlineRef.current.roomId;
           void publishHostState(rid, buildHostNetState(999999));
-          window.setTimeout(() => {
-            void wipeMatchRoom(rid);
-          }, 1200);
         }
         callbacksRef.current.onFinishMatch(finalU, finalO, won);
       }
@@ -4312,9 +4309,6 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         setMatchResult({ userScore: finalU, oppScore: finalO, won });
         setMatchState('ended');
         callbacksRef.current.onFinishMatch(finalU, finalO, won);
-        window.setTimeout(() => {
-          void wipeVsaRoom(onlineVsaConfig.roomId);
-        }, 900);
         return;
       }
 
@@ -4394,6 +4388,21 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [reconnectCountdown, onlineConfig, onlineVsaConfig]);
+
+  // Remove online match/VSA room from Firebase RTDB right after the post-match summary screen loads
+  useEffect(() => {
+    if (matchState !== 'ended') return;
+    const vsaRoomId = onlineVsaConfig?.roomId;
+    const h2hRoomId = onlineConfig?.roomId;
+    if (!vsaRoomId && !h2hRoomId) return;
+
+    const cleanupTimer = window.setTimeout(() => {
+      if (vsaRoomId) void wipeVsaRoom(vsaRoomId);
+      if (h2hRoomId) void wipeMatchRoom(h2hRoomId);
+    }, 350);
+
+    return () => window.clearTimeout(cleanupTimer);
+  }, [matchState, onlineConfig, onlineVsaConfig]);
 
   function findClosestIndex(
     team: SimPlayer[],
@@ -5357,16 +5366,24 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     pausedRef.current = false;
     manualPauseRef.current = false;
     if (onlineVsaConfig) {
-      const field = onlineVsaConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
-      void dbSet(dbRef(db, `vsa_matches/${onlineVsaConfig.roomId}/${field}`), false);
+      if (disconnectPausedRef.current) {
+        void wipeVsaRoom(onlineVsaConfig.roomId);
+      } else {
+        const field = onlineVsaConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
+        void dbSet(dbRef(db, `vsa_matches/${onlineVsaConfig.roomId}/${field}`), false);
+      }
       callbacksRef.current.onFinishMatch(
         scoreRef.current.user,
         Math.max(scoreRef.current.opp, 3),
         false
       );
     } else if (onlineConfig) {
-      const field = onlineConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
-      void dbSet(dbRef(db, `matches/${onlineConfig.roomId}/${field}`), false);
+      if (disconnectPausedRef.current) {
+        void wipeMatchRoom(onlineConfig.roomId);
+      } else {
+        const field = onlineConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
+        void dbSet(dbRef(db, `matches/${onlineConfig.roomId}/${field}`), false);
+      }
       const myScore = onlineConfig.role === 'host' ? scoreRef.current.user : scoreRef.current.opp;
       const oppScore = onlineConfig.role === 'host' ? scoreRef.current.opp : scoreRef.current.user;
       callbacksRef.current.onFinishMatch(myScore, Math.max(oppScore, 3), false);

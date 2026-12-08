@@ -112,7 +112,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
   const exchangeableIds = results.map((r) => r.instanceId);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/92 backdrop-blur-lg flex flex-col items-center justify-center px-6 py-4 select-none">
+    <div className="fixed inset-0 z-50 bg-black/92 backdrop-blur-lg flex flex-col items-center justify-center p-3 sm:px-6 sm:py-4 select-none overflow-y-auto [-webkit-overflow-scrolling:touch]">
       {/* Ambient Tunnel Flare */}
       <div className={`absolute inset-0 bg-gradient-to-b ${flareBackdrop} pointer-events-none`} />
       <div
@@ -170,14 +170,14 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
           <p className="text-xs text-slate-400 mt-3">Tap anywhere to skip</p>
         </div>
       ) : (
-        <div className="relative z-10 w-full max-w-5xl flex flex-col justify-between gap-3 max-h-[92vh]">
+        <div className="relative z-10 w-[94vw] max-w-lg md:max-w-5xl max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#090e1a]/95 border border-white/10 rounded-3xl p-4 sm:p-5 flex flex-col justify-between gap-3 my-auto shadow-2xl">
           {/* Reveal Top Header */}
-          <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-            <div className="flex items-center gap-3">
-              <h2 className="text-lg font-black tracking-tight text-white uppercase">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+              <h2 className="text-base sm:text-lg font-black tracking-tight text-white uppercase">
                 {isTenPull ? 'Draft x10 Results' : 'Draft x1 Signing'}
               </h2>
-              <div className="flex items-center gap-2 text-[11px] font-bold tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums">
                 {poolACount > 0 && (
                   <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300">
                     Pool A: {poolACount}
@@ -197,7 +197,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-[11px] font-bold text-emerald-300 flex items-center gap-1 mr-2">
+              <span className="text-[11px] font-bold text-emerald-300 hidden sm:flex items-center gap-1 mr-1">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Added to Club Inventory
               </span>
               {isTenPull && revealedCount < results.length && (
@@ -244,7 +244,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-5 gap-3 py-1 overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 py-1">
               {results.map((item, idx) => {
                 const isRevealed = idx < revealedCount;
                 const poolRing =
@@ -297,16 +297,16 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
           )}
 
           {/* Footer Action Buttons */}
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/10">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/10">
             <button
               onClick={() => onOpenExchangeWithIds(exchangeableIds)}
-              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0"
+              className="px-3 sm:px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-amber-400" />
               Exchange Pulled Cards
             </button>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               {canDraftAgain && (
                 <button
                   onClick={() => onDraftAgain(isTenPull ? 10 : 1)}

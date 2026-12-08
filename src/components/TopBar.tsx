@@ -63,68 +63,68 @@ export const TopBar: React.FC<TopBarProps> = ({
   const displayName = isLoggedInCloud ? currentUsername : 'Guest';
 
   return (
-    <header className="fixed top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-3 sm:px-4 py-1.5 rounded-2xl shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-white w-[94vw] sm:w-auto max-w-[96vw]">
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-x-2.5 gap-y-1 sm:gap-3.5 whitespace-nowrap">
+    <header className="fixed top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 bg-[#070b14]/92 backdrop-blur-md border border-amber-500/30 px-2.5 sm:px-4 py-1.5 rounded-2xl shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-white w-[94vw] sm:w-auto max-w-[96vw]">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-center gap-1.5 sm:gap-2.5">
         {/* Shards */}
-        <div className="flex items-center gap-1.5">
-          <div className="w-5 h-5 bg-blue-500 rounded-sm shadow-[0_0_10px_rgba(59,130,246,0.6)] flex items-center justify-center shrink-0">
-            <Cpu className="w-3.5 h-3.5 text-white" />
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/75 border border-slate-800/80 whitespace-nowrap">
+          <div className="w-4 h-4 sm:w-5 sm:h-5 bg-blue-500 rounded-sm shadow-[0_0_10px_rgba(59,130,246,0.6)] flex items-center justify-center shrink-0">
+            <Cpu className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white" />
           </div>
-          <span className="text-xs font-black font-mono text-blue-300 tabular-nums">{formatNumber(shards)} Shards</span>
+          <span className="text-xs sm:text-sm font-black font-mono text-blue-300 tabular-nums">{formatNumber(shards)}</span>
         </div>
 
         {/* Coins */}
-        <div className="flex items-center gap-1.5">
-          <div className="w-5 h-5 bg-amber-400 rounded-full shadow-[0_0_10px_rgba(251,191,36,0.6)] flex items-center justify-center shrink-0">
-            <CircleDollarSign className="w-3.5 h-3.5 text-slate-950 font-black" />
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/75 border border-slate-800/80 whitespace-nowrap">
+          <div className="w-4 h-4 sm:w-5 sm:h-5 bg-amber-400 rounded-full shadow-[0_0_10px_rgba(251,191,36,0.6)] flex items-center justify-center shrink-0">
+            <CircleDollarSign className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-950 font-black" />
           </div>
-          <span className="text-xs font-black font-mono text-amber-300 tabular-nums">{formatNumber(coins)} Coins</span>
+          <span className="text-xs sm:text-sm font-black font-mono text-amber-300 tabular-nums">{formatNumber(coins)}</span>
         </div>
 
         {/* Gems */}
-        <div className="flex items-center gap-1.5">
-          <div className="w-5 h-5 bg-red-600 rotate-45 rounded-xs shadow-[0_0_10px_rgba(239,68,68,0.6)] flex items-center justify-center shrink-0">
-            <Gem className="w-3.5 h-3.5 text-white -rotate-45" />
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/75 border border-slate-800/80 whitespace-nowrap">
+          <div className="w-4 h-4 sm:w-5 sm:h-5 bg-red-600 rotate-45 rounded-xs shadow-[0_0_10px_rgba(239,68,68,0.6)] flex items-center justify-center shrink-0">
+            <Gem className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white -rotate-45" />
           </div>
-          <span className="text-xs font-black font-mono text-red-300 tabular-nums">{formatNumber(gems)} gems</span>
+          <span className="text-xs sm:text-sm font-black font-mono text-red-300 tabular-nums">{formatNumber(gems)}</span>
         </div>
 
         {/* Rank-Up Points */}
-        <div className="flex items-center gap-1.5 border-l border-slate-700 pl-3">
-          <div className="w-5 h-5 bg-gradient-to-br from-purple-500 to-fuchsia-600 rounded-md shadow-[0_0_10px_rgba(168,85,247,0.6)] flex items-center justify-center shrink-0">
-            <ArrowUpCircle className="w-3.5 h-3.5 text-white" />
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/75 border border-purple-500/30 whitespace-nowrap">
+          <div className="w-4 h-4 sm:w-5 sm:h-5 bg-gradient-to-br from-purple-500 to-fuchsia-600 rounded-md shadow-[0_0_10px_rgba(168,85,247,0.6)] flex items-center justify-center shrink-0">
+            <ArrowUpCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white" />
           </div>
-          <span className="text-xs font-black font-mono text-purple-300 tabular-nums">
-            {rankUpPoints.toLocaleString()} Rank-Up
+          <span className="text-xs sm:text-sm font-black font-mono text-purple-300 tabular-nums">
+            {rankUpPoints.toLocaleString()} <span className="hidden md:inline">Rank-Up</span>
           </span>
         </div>
 
         {/* Vouchers */}
-        <div className="flex items-center gap-1.5 border-l border-slate-700 pl-3">
-          <div className="w-5 h-5 bg-emerald-500/20 rounded-md border border-emerald-400/50 flex items-center justify-center shrink-0">
-            <Ticket className="w-3.5 h-3.5 text-emerald-400" />
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/75 border border-emerald-500/30 whitespace-nowrap">
+          <div className="w-4 h-4 sm:w-5 sm:h-5 bg-emerald-500/20 rounded-md border border-emerald-400/50 flex items-center justify-center shrink-0">
+            <Ticket className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-400" />
           </div>
-          <span className="text-xs font-black font-mono text-emerald-300 tabular-nums">{vouchers} Vouchers</span>
+          <span className="text-xs sm:text-sm font-black font-mono text-emerald-300 tabular-nums">{vouchers}</span>
         </div>
 
         {/* Profile Pill + Account Menu Popover */}
-        <div ref={menuContainerRef} className="relative border-l border-slate-700 pl-3">
+        <div ref={menuContainerRef} className="relative">
           <button
             type="button"
             onClick={() => setMenuOpen((prev) => !prev)}
-            className="flex items-center gap-1.5 text-xs font-black transition-colors whitespace-nowrap shrink-0 hover:brightness-110"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-700 hover:border-amber-400/60 text-xs sm:text-sm font-black transition-colors whitespace-nowrap shrink-0 hover:brightness-110"
             title="Account Menu"
           >
             {isLoggedInCloud ? (
-              <div className="w-5 h-5 rounded-md bg-emerald-500/20 border border-emerald-400/60 flex items-center justify-center shrink-0">
-                <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+              <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-md bg-emerald-500/20 border border-emerald-400/60 flex items-center justify-center shrink-0">
+                <Cloud className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-400" />
               </div>
             ) : (
-              <div className="w-5 h-5 rounded-md bg-amber-500/20 border border-amber-400/60 flex items-center justify-center shrink-0">
-                <HardDrive className="w-3.5 h-3.5 text-amber-400" />
+              <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-md bg-amber-500/20 border border-amber-400/60 flex items-center justify-center shrink-0">
+                <HardDrive className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400" />
               </div>
             )}
-            <span className="max-w-[92px] truncate text-white">{displayName}</span>
+            <span className="max-w-[78px] sm:max-w-[100px] truncate text-white">{displayName}</span>
             <span
               className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${
                 isLoggedInCloud
@@ -138,7 +138,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
 
           {menuOpen && (
-            <div className="absolute right-0 top-full mt-2.5 w-72 bg-[#0b1222] border border-amber-500/40 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.8)] p-4 whitespace-normal z-[80] text-left">
+            <div className="fixed left-1/2 -translate-x-1/2 top-24 sm:translate-x-0 sm:left-auto sm:absolute sm:right-0 sm:top-full sm:mt-2.5 w-[94vw] max-w-lg sm:w-72 max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1222] border border-amber-500/40 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.85)] p-4 whitespace-normal z-[80] text-left">
               {isLoggedInCloud ? (
                 <>
                   <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
