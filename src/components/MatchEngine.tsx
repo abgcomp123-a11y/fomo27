@@ -5507,7 +5507,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       {/* Bottom-Left: 360-degree Virtual Thumbstick */}
       <div
-        className="absolute bottom-5 left-5 z-20 w-40 h-40 flex items-center justify-center touch-none"
+        className="fixed z-20 w-40 h-40 sm:w-44 sm:h-44 flex items-center justify-center touch-none select-none pointer-events-auto"
+        style={{
+          bottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+          left: 'max(0.75rem, env(safe-area-inset-left))',
+        }}
         onTouchStart={onJoystickStart}
         onTouchMove={onJoystickMove}
         onTouchEnd={onJoystickEnd}
@@ -5517,25 +5521,33 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         onMouseUp={onJoystickEnd}
         onMouseLeave={onJoystickEnd}
       >
-        <div className="w-28 h-28 rounded-full bg-slate-950/60 border-2 border-cyan-400/40 flex items-center justify-center relative">
+        <div className="w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-slate-950/50 border-2 border-white/25 flex items-center justify-center relative shadow-2xl">
+          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border border-white/10 pointer-events-none" />
           <div
             style={{
               transform: `translate(${joystickVisual.dx}px, ${joystickVisual.dy}px)`,
             }}
-            className={`w-12 h-12 rounded-full border-2 flex items-center justify-center transition-colors ${
+            className={`absolute w-14 h-14 sm:w-16 sm:h-16 rounded-full border-2 flex items-center justify-center transition-colors ${
               joystickVisual.active
-                ? 'bg-cyan-400/75 border-white shadow-lg'
-                : 'bg-cyan-500/40 border-cyan-300/70'
+                ? 'bg-cyan-400/75 border-white shadow-lg scale-105'
+                : 'bg-white/25 border-white/60 shadow-md'
             }`}
           />
         </div>
       </div>
 
-      {/* Bottom-Right: Context-Sensitive Arcade Buttons */}
-      <div className="absolute bottom-6 right-6 z-20 flex flex-col items-end gap-3" data-active-player={activePlayerId}>
+      {/* Bottom-Right: Context-Sensitive Arcade Buttons (Keynote Ergonomic Cluster Layout) */}
+      <div
+        className="fixed z-20 flex flex-col items-end gap-2 select-none touch-none pointer-events-none"
+        style={{
+          bottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+          right: 'max(0.75rem, env(safe-area-inset-right))',
+        }}
+        data-active-player={activePlayerId}
+      >
         {/* Power Bar Indicator (Shoot, Pass, Cross, or Through) */}
         {(shootCharge > 0 || passChargeHud.mode !== null) && (
-          <div className="w-44 bg-slate-950/90 border border-slate-700 rounded-lg p-1.5 flex flex-col gap-1">
+          <div className="w-44 bg-slate-950/85 border border-white/20 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl pointer-events-none">
             <div className="flex justify-between text-[9px] font-black uppercase tracking-wider">
               <span
                 className={
@@ -5603,9 +5615,158 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         )}
 
         {hasPossession ? (
-          /* OFFENSE BUTTONS */
-          <div className="flex items-end gap-3">
-            {/* SPRINT & SKILL (Swipe ↑ Rainbow [1], → Elastico [2], ← Roulette [3]) */}
+          /* OFFENSE BUTTONS - Keynote Ergonomic Cluster */
+          <div className="relative w-[250px] h-[192px] sm:w-[286px] sm:h-[216px] pointer-events-none">
+            {/* THROUGH (K) - Upper-Left in Cluster */}
+            <button
+              onTouchStart={(e) => {
+                e.preventDefault();
+                startPassCharge(true, false, e.changedTouches[0]?.identifier ?? null);
+              }}
+              onTouchEnd={(e) => {
+                e.preventDefault();
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onTouchCancel={() => {
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onMouseDown={() => startPassCharge(true, false)}
+              onMouseUp={() => {
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onMouseLeave={() => {
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              className="pointer-events-auto select-none touch-none absolute right-[118px] bottom-[98px] sm:right-[138px] sm:bottom-[110px] w-[58px] h-[58px] sm:w-[66px] sm:h-[66px] rounded-full bg-blue-700/75 active:bg-blue-500/85 border-2 border-blue-300/75 text-white font-black text-[10px] shadow-2xl active:scale-90 transition-all flex flex-col items-center justify-center"
+            >
+              <svg className="absolute -inset-1 w-[calc(100%+8px)] h-[calc(100%+8px)] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
+                <circle
+                  cx="36"
+                  cy="36"
+                  r="33"
+                  fill="none"
+                  stroke="rgba(59,130,246,0.22)"
+                  strokeWidth="4"
+                />
+                {passChargeHud.mode === 'through' && (
+                  <circle
+                    cx="36"
+                    cy="36"
+                    r="33"
+                    fill="none"
+                    stroke="#60a5fa"
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 33}
+                    strokeDashoffset={2 * Math.PI * 33 * (1 - passChargeHud.charge)}
+                  />
+                )}
+              </svg>
+              <span>THROUGH</span>
+              <span className="text-[8px] text-blue-200/90">(K)</span>
+            </button>
+
+            {/* PASS (J) / Swipe-Up CROSS (C/Q) - Bottom-Left in Cluster */}
+            <button
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore pointer capture errors
+                }
+                startPassCharge(false, false, e.pointerId, e.clientY);
+              }}
+              onPointerMove={(e) => {
+                const pc = simRef.current.passCharge;
+                if (!pc.active || pc.isThrough || pc.pointerId !== e.pointerId) return;
+                const cross = pc.startY - e.clientY > 25;
+                if (pc.isCross !== cross) {
+                  pc.isCross = cross;
+                  setIsCrossAim(cross);
+                  setPassChargeHud({
+                    mode: cross ? 'cross' : 'pass',
+                    charge: pc.charge,
+                  });
+                }
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore pointer release errors
+                }
+                if (simRef.current.passCharge.active && !simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onPointerCancel={() => {
+                if (simRef.current.passCharge.active && !simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              className={`pointer-events-auto select-none touch-none absolute right-[172px] bottom-[16px] sm:right-[200px] sm:bottom-[18px] w-[58px] h-[58px] sm:w-[66px] sm:h-[66px] rounded-full border-2 text-white font-black text-[10px] shadow-2xl active:scale-90 transition-all flex flex-col items-center justify-center ${
+                isCrossAim || passChargeHud.mode === 'cross'
+                  ? 'bg-emerald-600/85 border-amber-300 ring-2 ring-emerald-300/60 scale-105'
+                  : 'bg-cyan-700/75 active:bg-cyan-500/85 border-cyan-300/75'
+              }`}
+            >
+              {/* Upward Cross Indicator Notch matching Keynote mockup */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[5px] border-r-[5px] border-b-[7px] border-l-transparent border-r-transparent border-b-cyan-200/80"
+              />
+              <svg className="absolute -inset-1 w-[calc(100%+8px)] h-[calc(100%+8px)] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
+                <circle
+                  cx="36"
+                  cy="36"
+                  r="33"
+                  fill="none"
+                  stroke={
+                    isCrossAim || passChargeHud.mode === 'cross'
+                      ? 'rgba(52,211,153,0.35)'
+                      : 'rgba(34,211,238,0.22)'
+                  }
+                  strokeWidth="4"
+                />
+                {(passChargeHud.mode === 'pass' || passChargeHud.mode === 'cross') && (
+                  <circle
+                    cx="36"
+                    cy="36"
+                    r="33"
+                    fill="none"
+                    stroke={passChargeHud.mode === 'cross' ? '#34d399' : '#22d3ee'}
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 33}
+                    strokeDashoffset={2 * Math.PI * 33 * (1 - passChargeHud.charge)}
+                  />
+                )}
+              </svg>
+              <span>{isCrossAim || passChargeHud.mode === 'cross' ? 'CROSS' : 'PASS'}</span>
+              <span
+                className={`text-[7px] ${
+                  isCrossAim || passChargeHud.mode === 'cross'
+                    ? 'text-amber-200'
+                    : 'text-cyan-200/90'
+                }`}
+              >
+                {isCrossAim || passChargeHud.mode === 'cross' ? '(C/Q) LOFT' : '(J) ↑CROSS'}
+              </span>
+            </button>
+
+            {/* SPRINT & SKILL (Swipe ↑ Rainbow [1], → Elastico [2], ← Roulette [3]) - LARGEST BUTTON IN CLUSTER */}
             <button
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -5671,15 +5832,19 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 simRef.current.skillGesture.pointerId = null;
                 setSkillGestureAim('none');
               }}
-              className={`relative w-16 h-16 rounded-full border-2 text-white font-black text-[10px] leading-tight shadow-xl active:scale-95 transition-all flex flex-col items-center justify-center touch-none ${
+              className={`pointer-events-auto select-none touch-none absolute right-[52px] bottom-1 sm:right-[60px] sm:bottom-1 w-[80px] h-[80px] sm:w-[92px] sm:h-[92px] rounded-full border-2 text-white font-black leading-tight shadow-2xl active:scale-90 transition-all flex flex-col items-center justify-center ${
                 skillGestureAim !== 'none'
-                  ? 'bg-fuchsia-600/95 border-amber-300 ring-2 ring-fuchsia-300/70 scale-105'
+                  ? 'bg-fuchsia-600/90 border-amber-300 ring-2 ring-fuchsia-300/70 scale-105'
                   : skillCooldownHud > 0
-                    ? 'bg-purple-900/80 border-purple-400/50'
-                    : 'bg-purple-700/85 active:bg-purple-500 border-purple-300'
+                    ? 'bg-purple-900/75 border-purple-400/50'
+                    : 'bg-purple-700/75 active:bg-purple-500/85 border-purple-300/80'
               }`}
             >
-              <svg className="absolute -inset-1 w-[72px] h-[72px] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
+              {/* 4-Way Skill Swipe Accents matching Keynote diamond */}
+              <span aria-hidden="true" className="pointer-events-none absolute -top-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[4px] border-r-[4px] border-b-[6px] border-l-transparent border-r-transparent border-b-purple-200/75" />
+              <span aria-hidden="true" className="pointer-events-none absolute -left-2 top-1/2 -translate-y-1/2 w-0 h-0 border-t-[4px] border-b-[4px] border-r-[6px] border-t-transparent border-b-transparent border-r-purple-200/75" />
+              <span aria-hidden="true" className="pointer-events-none absolute -right-2 top-1/2 -translate-y-1/2 w-0 h-0 border-t-[4px] border-b-[4px] border-l-[6px] border-t-transparent border-b-transparent border-l-purple-200/75" />
+              <svg className="absolute -inset-1 w-[calc(100%+8px)] h-[calc(100%+8px)] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
                 <circle
                   cx="36"
                   cy="36"
@@ -5702,7 +5867,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   />
                 )}
               </svg>
-              <span>
+              <span className="text-xs sm:text-sm tracking-wide">
                 {skillGestureAim === 'rainbow'
                   ? 'RAINBOW'
                   : skillGestureAim === 'elastico'
@@ -5711,160 +5876,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                       ? 'ROULETTE'
                       : 'SPRINT'}
               </span>
-              <span className="text-[7px] text-purple-200 font-mono">
+              <span className="text-[8px] text-purple-200/90 font-mono mt-0.5">
                 {skillCooldownHud > 0
                   ? `${skillCooldownHud.toFixed(1)}s`
                   : skillGestureAim !== 'none'
                     ? 'SKILL'
-                    : '↑←→ SKILL'}
+                    : 'SKILL'}
               </span>
             </button>
 
-            {/* THROUGH (K) with Radial Charge Ring */}
-            <button
-              onTouchStart={(e) => {
-                e.preventDefault();
-                startPassCharge(true, false, e.changedTouches[0]?.identifier ?? null);
-              }}
-              onTouchEnd={(e) => {
-                e.preventDefault();
-                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
-                  releasePass();
-                }
-              }}
-              onTouchCancel={() => {
-                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
-                  releasePass();
-                }
-              }}
-              onMouseDown={() => startPassCharge(true, false)}
-              onMouseUp={() => {
-                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
-                  releasePass();
-                }
-              }}
-              onMouseLeave={() => {
-                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
-                  releasePass();
-                }
-              }}
-              className="relative w-16 h-16 rounded-full bg-blue-700/85 active:bg-blue-500 border-2 border-blue-300/80 text-white font-black text-[10px] shadow-xl active:scale-95 transition-transform flex flex-col items-center justify-center"
-            >
-              <svg className="absolute -inset-1 w-[72px] h-[72px] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
-                <circle
-                  cx="36"
-                  cy="36"
-                  r="33"
-                  fill="none"
-                  stroke="rgba(59,130,246,0.22)"
-                  strokeWidth="4"
-                />
-                {passChargeHud.mode === 'through' && (
-                  <circle
-                    cx="36"
-                    cy="36"
-                    r="33"
-                    fill="none"
-                    stroke="#60a5fa"
-                    strokeWidth="4.5"
-                    strokeLinecap="round"
-                    strokeDasharray={2 * Math.PI * 33}
-                    strokeDashoffset={2 * Math.PI * 33 * (1 - passChargeHud.charge)}
-                  />
-                )}
-              </svg>
-              <span>THROUGH</span>
-              <span className="text-[8px] text-blue-200">(K)</span>
-            </button>
-
-            {/* PASS (J) / Swipe-Up CROSS (C/Q) with Pointer Drag & Radial Ring */}
-            <button
-              onPointerDown={(e) => {
-                e.preventDefault();
-                try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                } catch {
-                  // Ignore pointer capture errors
-                }
-                startPassCharge(false, false, e.pointerId, e.clientY);
-              }}
-              onPointerMove={(e) => {
-                const pc = simRef.current.passCharge;
-                if (!pc.active || pc.isThrough || pc.pointerId !== e.pointerId) return;
-                const cross = pc.startY - e.clientY > 25;
-                if (pc.isCross !== cross) {
-                  pc.isCross = cross;
-                  setIsCrossAim(cross);
-                  setPassChargeHud({
-                    mode: cross ? 'cross' : 'pass',
-                    charge: pc.charge,
-                  });
-                }
-              }}
-              onPointerUp={(e) => {
-                e.preventDefault();
-                try {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                } catch {
-                  // Ignore pointer release errors
-                }
-                if (simRef.current.passCharge.active && !simRef.current.passCharge.isThrough) {
-                  releasePass();
-                }
-              }}
-              onPointerCancel={() => {
-                if (simRef.current.passCharge.active && !simRef.current.passCharge.isThrough) {
-                  releasePass();
-                }
-              }}
-              className={`relative w-16 h-16 rounded-full border-2 text-white font-black text-[11px] shadow-xl active:scale-95 transition-all flex flex-col items-center justify-center touch-none ${
-                isCrossAim || passChargeHud.mode === 'cross'
-                  ? 'bg-emerald-600/95 border-amber-300 ring-2 ring-emerald-300/60 scale-105'
-                  : 'bg-cyan-700/85 active:bg-cyan-500 border-cyan-300/80'
-              }`}
-            >
-              <svg className="absolute -inset-1 w-[72px] h-[72px] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
-                <circle
-                  cx="36"
-                  cy="36"
-                  r="33"
-                  fill="none"
-                  stroke={
-                    isCrossAim || passChargeHud.mode === 'cross'
-                      ? 'rgba(52,211,153,0.35)'
-                      : 'rgba(34,211,238,0.22)'
-                  }
-                  strokeWidth="4"
-                />
-                {(passChargeHud.mode === 'pass' || passChargeHud.mode === 'cross') && (
-                  <circle
-                    cx="36"
-                    cy="36"
-                    r="33"
-                    fill="none"
-                    stroke={passChargeHud.mode === 'cross' ? '#34d399' : '#22d3ee'}
-                    strokeWidth="4.5"
-                    strokeLinecap="round"
-                    strokeDasharray={2 * Math.PI * 33}
-                    strokeDashoffset={2 * Math.PI * 33 * (1 - passChargeHud.charge)}
-                  />
-                )}
-              </svg>
-              <span>{isCrossAim || passChargeHud.mode === 'cross' ? 'CROSS' : 'PASS'}</span>
-              <span
-                className={`text-[7px] ${
-                  isCrossAim || passChargeHud.mode === 'cross'
-                    ? 'text-amber-200'
-                    : 'text-cyan-200'
-                }`}
-              >
-                {isCrossAim || passChargeHud.mode === 'cross' ? '(C/Q) LOFT' : '(J) ↑CROSS'}
-              </span>
-            </button>
-
-            {/* SHOOT (Swipe ↓ Finesse [Z], ↑ Chip [V], → Power Shot [X]) */}
+            {/* SHOOT (Swipe ↓ Finesse [Z], ↑ Chip [V], → Power Shot [X]) - Right in Cluster */}
             <button
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -5931,17 +5952,22 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   releaseShoot(simRef.current.shootTouch.modifier);
                 }
               }}
-              className={`relative w-20 h-20 rounded-full border-2 text-white font-black text-xs shadow-2xl active:scale-95 transition-all flex flex-col items-center justify-center touch-none ${
+              className={`pointer-events-auto select-none touch-none absolute right-1 bottom-[88px] sm:right-2 sm:bottom-[100px] w-[64px] h-[64px] sm:w-[72px] sm:h-[72px] rounded-full border-2 text-white font-black text-xs shadow-2xl active:scale-90 transition-all flex flex-col items-center justify-center ${
                 shotModAim === 'finesse'
-                  ? 'bg-amber-600/95 border-yellow-200 ring-2 ring-amber-300/60 scale-105'
+                  ? 'bg-amber-600/90 border-yellow-200 ring-2 ring-amber-300/60 scale-105'
                   : shotModAim === 'chip'
-                    ? 'bg-sky-600/95 border-cyan-200 ring-2 ring-sky-300/60 scale-105'
+                    ? 'bg-sky-600/90 border-cyan-200 ring-2 ring-sky-300/60 scale-105'
                     : shotModAim === 'power'
-                      ? 'bg-orange-600/95 border-yellow-300 ring-2 ring-orange-300/70 scale-105'
-                      : 'bg-red-600/90 active:bg-red-500 border-amber-300'
+                      ? 'bg-orange-600/90 border-yellow-300 ring-2 ring-orange-300/70 scale-105'
+                      : 'bg-red-600/80 active:bg-red-500/90 border-amber-300/85'
               }`}
             >
-              <svg className="absolute -inset-1.5 w-[92px] h-[92px] -rotate-90 pointer-events-none" viewBox="0 0 92 92">
+              {/* 4-Way Directional Swipe Chevrons matching Keynote diamond */}
+              <span aria-hidden="true" className="pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[5px] border-r-[5px] border-b-[7px] border-l-transparent border-r-transparent border-b-amber-200/85" />
+              <span aria-hidden="true" className="pointer-events-none absolute -bottom-2.5 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[5px] border-r-[5px] border-t-[7px] border-l-transparent border-r-transparent border-t-amber-200/85" />
+              <span aria-hidden="true" className="pointer-events-none absolute -right-2.5 top-1/2 -translate-y-1/2 w-0 h-0 border-t-[5px] border-b-[5px] border-l-[7px] border-t-transparent border-b-transparent border-l-amber-200/85" />
+              <span aria-hidden="true" className="pointer-events-none absolute -left-2.5 top-1/2 -translate-y-1/2 w-0 h-0 border-t-[5px] border-b-[5px] border-r-[7px] border-t-transparent border-b-transparent border-r-amber-200/40" />
+              <svg className="absolute -inset-1.5 w-[calc(100%+12px)] h-[calc(100%+12px)] -rotate-90 pointer-events-none" viewBox="0 0 92 92">
                 <circle
                   cx="46"
                   cy="46"
@@ -5974,7 +6000,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   />
                 )}
               </svg>
-              <span>
+              <span className="text-xs sm:text-sm tracking-wide">
                 {shotModAim === 'finesse'
                   ? 'FINESSE'
                   : shotModAim === 'chip'
@@ -5983,7 +6009,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                       ? 'POWER'
                       : 'SHOOT'}
               </span>
-              <span className="text-[7px] text-amber-200">
+              <span className="text-[7px] text-amber-200/95">
                 {shotModAim === 'finesse'
                   ? '↓ CURVE (Z)'
                   : shotModAim === 'chip'
@@ -5995,8 +6021,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             </button>
           </div>
         ) : (
-          /* DEFENSE BUTTONS */
-          <div className="flex items-end gap-3">
+          /* DEFENSE BUTTONS - Keynote Ergonomic Cluster */
+          <div className="relative w-[250px] h-[192px] sm:w-[286px] sm:h-[216px] pointer-events-none">
+            {/* PRESS (2nd Def) - Upper-Left in Cluster */}
             <button
               onTouchStart={(e) => {
                 e.preventDefault();
@@ -6011,31 +6038,80 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               onMouseUp={() => {
                 simRef.current.pressHeld = false;
               }}
-              className="w-16 h-16 rounded-full bg-amber-600/85 active:bg-amber-500 border-2 border-amber-300 text-slate-950 font-black text-[11px] shadow-xl active:scale-95 transition-transform flex items-center justify-center"
+              className="pointer-events-auto select-none touch-none absolute right-[118px] bottom-[98px] sm:right-[138px] sm:bottom-[110px] w-[58px] h-[58px] sm:w-[66px] sm:h-[66px] rounded-full bg-amber-600/80 active:bg-amber-500/90 border-2 border-amber-300/85 text-slate-950 font-black text-[11px] shadow-2xl active:scale-90 transition-all flex items-center justify-center"
             >
               PRESS
             </button>
 
+            {/* SWITCH - Bottom-Left in Cluster */}
             <button
               onTouchStart={(e) => {
                 e.preventDefault();
                 handleSwitchDefender();
               }}
               onMouseDown={handleSwitchDefender}
-              className="w-16 h-16 rounded-full bg-cyan-600/85 active:bg-cyan-500 border-2 border-cyan-300 text-white font-black text-[11px] shadow-xl active:scale-95 transition-transform flex items-center justify-center"
+              className="pointer-events-auto select-none touch-none absolute right-[172px] bottom-[16px] sm:right-[200px] sm:bottom-[18px] w-[58px] h-[58px] sm:w-[66px] sm:h-[66px] rounded-full bg-cyan-600/80 active:bg-cyan-500/90 border-2 border-cyan-300/85 text-white font-black text-[11px] shadow-2xl active:scale-90 transition-all flex items-center justify-center"
             >
               SWITCH
             </button>
 
+            {/* SPRINT (Defending) - LARGEST BUTTON IN CLUSTER */}
+            <button
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore
+                }
+                handleSprintTap();
+                simRef.current.sprintHeld = true;
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore
+                }
+                simRef.current.sprintHeld = false;
+              }}
+              onPointerCancel={() => {
+                simRef.current.sprintHeld = false;
+              }}
+              onTouchStart={(e) => {
+                e.preventDefault();
+                handleSprintTap();
+                simRef.current.sprintHeld = true;
+              }}
+              onTouchEnd={() => {
+                simRef.current.sprintHeld = false;
+              }}
+              onMouseDown={() => {
+                handleSprintTap();
+                simRef.current.sprintHeld = true;
+              }}
+              onMouseUp={() => {
+                simRef.current.sprintHeld = false;
+              }}
+              className="pointer-events-auto select-none touch-none absolute right-[52px] bottom-1 sm:right-[60px] sm:bottom-1 w-[80px] h-[80px] sm:w-[92px] sm:h-[92px] rounded-full border-2 text-white font-black shadow-2xl active:scale-90 transition-all flex flex-col items-center justify-center bg-purple-700/80 active:bg-purple-500/90 border-purple-300/85"
+            >
+              <span className="text-xs sm:text-sm tracking-wide">SPRINT</span>
+              <span className="text-[8px] text-purple-200/95 mt-0.5">TACKLE</span>
+            </button>
+
+            {/* SLIDE TACKLE - Right in Cluster */}
             <button
               onTouchStart={(e) => {
                 e.preventDefault();
                 handleSlideTackle();
               }}
               onMouseDown={handleSlideTackle}
-              className="w-20 h-20 rounded-full bg-red-700/90 active:bg-red-500 border-2 border-red-300 text-white font-black text-[10px] leading-tight shadow-2xl active:scale-95 transition-transform flex flex-col items-center justify-center"
+              className="pointer-events-auto select-none touch-none absolute right-1 bottom-[88px] sm:right-2 sm:bottom-[100px] w-[64px] h-[64px] sm:w-[72px] sm:h-[72px] rounded-full bg-red-700/80 active:bg-red-500/90 border-2 border-red-300/85 text-white font-black text-[10px] leading-tight shadow-2xl active:scale-90 transition-all flex flex-col items-center justify-center"
             >
-              <span>SLIDE</span>
+              <span className="text-xs sm:text-sm tracking-wide">SLIDE</span>
               <span>TACKLE</span>
             </button>
           </div>
