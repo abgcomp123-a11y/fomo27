@@ -65,7 +65,8 @@ export default function App() {
 
   const [gems, setGems] = useState<number>(() => {
     const saved = localStorage.getItem('fc_gems');
-    return saved !== null ? parseInt(saved) : 1500;
+    const val = saved !== null ? parseInt(saved, 10) : 2000;
+    return Number.isFinite(val) ? Math.max(val, 2000) : 2000;
   });
 
   const [vouchers, setVouchers] = useState<number>(() => {

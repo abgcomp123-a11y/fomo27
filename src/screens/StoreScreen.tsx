@@ -17,7 +17,7 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPac
       name: 'Draft Voucher Bundle',
       description: 'Purchasable Draft Voucher for entering Division Rivals H2H & VSA tournaments',
       costType: 'gems' as const,
-      costAmount: 2000,
+      costAmount: 500,
       guaranteedOvr: 0,
       bonusShards: 0,
       isVoucherPurchase: true,
@@ -139,7 +139,7 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPac
                       setNotice(null);
                       if (pack.isVoucherPurchase) {
                         onBuyVouchers(pack.costAmount, 1);
-                        setNotice('Successfully purchased +1 Draft Voucher for 2,000 Gems!');
+                        setNotice('Successfully purchased +1 Draft Voucher for 500 Gems!');
                       } else {
                         onOpenPack(pack.name, pack.costType, pack.costAmount, pack.guaranteedOvr);
                       }
