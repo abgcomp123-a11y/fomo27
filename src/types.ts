@@ -114,6 +114,69 @@ export interface MatchPlayerSpec {
   hz: number;
 }
 
+export interface GuestInputPayload {
+  moveX: number;
+  moveZ: number;
+  sprint: boolean;
+  press: boolean;
+  action: 'none' | 'pass' | 'through' | 'cross' | 'shoot' | 'tackle' | 'switch';
+  actionSeq: number;
+  charge: number;
+  shotType: 'normal' | 'finesse' | 'power' | 'chip';
+  skill: 'none' | 'rainbow' | 'elastico' | 'roulette';
+  skillSeq: number;
+  ts: number;
+}
+
+export interface NetPlayerState {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  f: number;
+  st?: number;
+  sk?: number;
+}
+
+export interface NetMatchState {
+  ball: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    ownerId: string | null;
+    powerTrail: boolean;
+  };
+  homePlayers: NetPlayerState[];
+  awayPlayers: NetPlayerState[];
+  score: { home: number; away: number };
+  clock: number;
+  matchPhase: 'PLAYING' | 'KICKOFF_WAIT' | 'GOAL_KICK_WAIT' | 'SET_PIECE_WAIT' | 'HALFTIME' | 'ENDED';
+  kickoffTeam?: 'home' | 'away' | null;
+  ctrlHomeIdx: number;
+  ctrlAwayIdx: number;
+  stoppage?: {
+    active: boolean;
+    baseMinute: 45 | 90;
+    addedMinutes: number;
+    extraMinute: number;
+    inAdvantage: boolean;
+  } | null;
+  goalBanner?: { scorer: string; isHome: boolean } | null;
+  banner?: string | null;
+  phaseTitle?: string | null;
+  phaseSubtitle?: string | null;
+  seq: number;
+}
+
+export interface ActiveMatchRecovery {
+  roomId: string;
+  role: 'host' | 'guest';
+  opponentName: string;
+}
+
 export interface OnlineMatchConfig {
   roomId: string;
   role: 'host' | 'guest';
@@ -121,6 +184,8 @@ export interface OnlineMatchConfig {
   opponentUsername: string;
   opponentOvr: number;
   opponentLineup: MatchPlayerSpec[];
+  initialState?: NetMatchState;
+  initialGuestInput?: GuestInputPayload;
 }
 
 export interface CloudUserProfile {

@@ -8,9 +8,11 @@ import {
 import { PLAYERS_DATABASE } from '../data/players';
 import { TeamOvrBreakdown, resolveSquadLineup } from '../utils/teamOvr';
 import {
+  clearActiveMatchFromStorage,
   createFriendMatchRoom,
   findOrCreateQuickMatch,
   joinFriendMatchRoom,
+  saveActiveMatchToStorage,
   subscribeMatchRoom,
   wipeMatchRoom,
 } from '../services/firebaseService';
@@ -71,6 +73,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   useEffect(() => {
     return () => {
       if (waitingRoomRef.current && !launchedRef.current) {
+        clearActiveMatchFromStorage();
         void wipeMatchRoom(waitingRoomRef.current);
       }
     };
@@ -91,12 +94,18 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
             Array.isArray(room.awayLineup) && room.awayLineup.length > 0
               ? room.awayLineup
               : fallbackOppLineup;
+          const resolvedRoomId = room.roomId || waitingRoomId;
+          saveActiveMatchToStorage({
+            roomId: resolvedRoomId,
+            role: 'host',
+            opponentName: guestName,
+          });
           launchedRef.current = true;
           unsub();
           setWaitingRoomId(null);
           setH2hPanel('none');
           onStartMatch('h2h', {
-            roomId: room.roomId || waitingRoomId,
+            roomId: resolvedRoomId,
             role: 'host',
             localUsername: currentUsername,
             opponentUsername: guestName,
@@ -119,6 +128,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     setStatusError(null);
     setBusy(false);
     if (rid && !launchedRef.current) {
+      clearActiveMatchFromStorage();
       await wipeMatchRoom(rid);
     }
   };
@@ -143,6 +153,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     }
 
     if (res.role === 'guest') {
+      saveActiveMatchToStorage({
+        roomId: res.room.roomId,
+        role: 'guest',
+        opponentName: res.room.homeUsername,
+      });
       launchedRef.current = true;
       setH2hPanel('none');
       onStartMatch('h2h', {
@@ -154,6 +169,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
         opponentLineup: res.room.homeLineup,
       });
     } else {
+      saveActiveMatchToStorage({
+        roomId: res.roomId,
+        role: 'host',
+        opponentName: 'Opponent',
+      });
       setWaitingLabel('Searching for Online Opponent (Quick Match)...');
       setWaitingRoomId(res.roomId);
     }
@@ -177,6 +197,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       setStatusError(res.error);
       return;
     }
+    saveActiveMatchToStorage({
+      roomId: res.roomId,
+      role: 'host',
+      opponentName: 'Friend',
+    });
     setWaitingLabel('Share this 4-digit Room Code with your friend');
     setWaitingRoomId(res.roomId);
   };
@@ -209,6 +234,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
         ? res.room.homeLineup
         : myLineup;
 
+    saveActiveMatchToStorage({
+      roomId: res.room.roomId,
+      role: 'guest',
+      opponentName: hostName,
+    });
     launchedRef.current = true;
     setH2hPanel('none');
     onStartMatch('h2h', {

@@ -12,11 +12,15 @@ import {
   Unsubscribe,
 } from 'firebase/database';
 import {
+  ActiveMatchRecovery,
   CloudUserProfile,
   DivisionRank,
   DraftPityState,
+  GuestInputPayload,
   InventoryItem,
   MatchPlayerSpec,
+  NetMatchState,
+  NetPlayerState,
   Quest,
   Squad,
 } from '../types';
@@ -38,60 +42,46 @@ export const db = getDatabase(app);
 
 export const round1 = (val: number): number => Math.round(val * 10) / 10;
 
-export interface GuestInputPayload {
-  moveX: number;
-  moveZ: number;
-  sprint: boolean;
-  press: boolean;
-  action: 'none' | 'pass' | 'through' | 'cross' | 'shoot' | 'tackle' | 'switch';
-  actionSeq: number;
-  charge: number;
-  shotType: 'normal' | 'finesse' | 'power' | 'chip';
-  skill: 'none' | 'rainbow' | 'elastico' | 'roulette';
-  skillSeq: number;
-  ts: number;
+export type { GuestInputPayload, NetPlayerState, NetMatchState };
+
+export const ACTIVE_MATCH_STORAGE_KEY = 'fomo27_active_match';
+
+export function saveActiveMatchToStorage(record: ActiveMatchRecovery): void {
+  try {
+    localStorage.setItem(ACTIVE_MATCH_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
-export interface NetPlayerState {
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  f: number;
-  st?: number;
-  sk?: number;
+export function loadActiveMatchFromStorage(): ActiveMatchRecovery | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_MATCH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveMatchRecovery>;
+    if (
+      typeof parsed?.roomId === 'string' &&
+      parsed.roomId.trim() &&
+      (parsed.role === 'host' || parsed.role === 'guest')
+    ) {
+      return {
+        roomId: parsed.roomId.trim(),
+        role: parsed.role,
+        opponentName: typeof parsed.opponentName === 'string' ? parsed.opponentName : 'Opponent',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
-export interface NetMatchState {
-  ball: {
-    x: number;
-    y: number;
-    z: number;
-    vx: number;
-    vy: number;
-    vz: number;
-    ownerId: string | null;
-    powerTrail: boolean;
-  };
-  homePlayers: NetPlayerState[];
-  awayPlayers: NetPlayerState[];
-  score: { home: number; away: number };
-  clock: number;
-  matchPhase: 'PLAYING' | 'KICKOFF_WAIT' | 'GOAL_KICK_WAIT' | 'SET_PIECE_WAIT' | 'HALFTIME' | 'ENDED';
-  ctrlHomeIdx: number;
-  ctrlAwayIdx: number;
-  stoppage?: {
-    active: boolean;
-    baseMinute: 45 | 90;
-    addedMinutes: number;
-    extraMinute: number;
-    inAdvantage: boolean;
-  } | null;
-  goalBanner?: { scorer: string; isHome: boolean } | null;
-  banner?: string | null;
-  phaseTitle?: string | null;
-  phaseSubtitle?: string | null;
-  seq: number;
+export function clearActiveMatchFromStorage(): void {
+  try {
+    localStorage.removeItem(ACTIVE_MATCH_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export interface OnlineRoomRecord {
@@ -603,14 +593,59 @@ export async function findOrCreateQuickMatch(
   }
 }
 
+export async function fetchMatchRoom(roomId: string): Promise<OnlineRoomRecord | null> {
+  const cleanId = roomId.trim();
+  if (!cleanId) return null;
+  try {
+    const snap = await withTimeout(
+      get(ref(db, `matches/${cleanId}`)),
+      7000,
+      'Firebase is unreachable.'
+    );
+    if (!snap.exists()) return null;
+    return snap.val() as OnlineRoomRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function reconnectMatchPresence(roomId: string, role: 'host' | 'guest'): Promise<void> {
+  const field = role === 'host' ? 'homeConnected' : 'awayConnected';
+  const connRef = ref(db, `matches/${roomId}/${field}`);
+  try {
+    await onDisconnect(connRef).set(false);
+    await set(connRef, true);
+  } catch {
+    // Best-effort presence update
+  }
+}
+
 export function attachRoomPresence(roomId: string, role: 'host' | 'guest'): () => void {
   const field = role === 'host' ? 'homeConnected' : 'awayConnected';
   const connRef = ref(db, `matches/${roomId}/${field}`);
   const onDisc = onDisconnect(connRef);
-  void set(connRef, true);
-  void onDisc.set(false);
+
+  const assertConnected = () => {
+    void onDisc.set(false).then(() => set(connRef, true)).catch(() => {
+      void set(connRef, true);
+    });
+  };
+
+  assertConnected();
+
+  // Re-attach onDisconnect and restore connected=true whenever RTDB reconnects after a Wi-Fi drop
+  const unsubInfo = onValue(ref(db, '.info/connected'), (snap) => {
+    if (snap.val() === true) {
+      assertConnected();
+    }
+  });
+
+  const handleOnline = () => assertConnected();
+  window.addEventListener('online', handleOnline);
 
   return () => {
+    unsubInfo();
+    window.removeEventListener('online', handleOnline);
     void onDisc.cancel();
   };
 }

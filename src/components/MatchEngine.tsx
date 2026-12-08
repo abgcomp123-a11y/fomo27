@@ -263,10 +263,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     ts: 0,
   });
   const lastProcessedGuestSeqRef = useRef({ actionSeq: 0, skillSeq: 0 });
-  const netStateTargetRef = useRef<NetMatchState | null>(null);
+  const netStateTargetRef = useRef<NetMatchState | null>(onlineConfig?.initialState ?? null);
   const guestSendStateRef = useRef({
-    actionSeq: 0,
-    skillSeq: 0,
+    actionSeq: onlineConfig?.initialGuestInput?.actionSeq ?? 0,
+    skillSeq: onlineConfig?.initialGuestInput?.skillSeq ?? 0,
     lastMoveX: 0,
     lastMoveZ: 0,
     lastSprint: false,
@@ -308,6 +308,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       timer: 0,
       isHalftime: false,
     },
+    kickoffTeam: null as 'home' | 'away' | null,
+    kickoffBannerTimer: 0,
     halftimeTriggered: false,
     halftimeTimer: 0,
     halfStoppageEvents: 0,
@@ -845,6 +847,54 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       };
     });
 
+    const resetPlayersForKickoffFormation = () => {
+      sim.powerShotWindup.active = false;
+      sim.awayPowerShotWindup.active = false;
+      sim.powerTrailTimer = 0;
+      sim.rainbowProtectTimer = 0;
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.awayPassTargetLockTimer = 0;
+      sim.awayLockedReceiverId = null;
+      sim.crossTargetId = null;
+      sim.setPiece.active = false;
+
+      sim.userTeam.forEach((p) => {
+        p.x = Math.min(-2.2, p.homeX);
+        p.z = p.homeZ;
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.switchMomentumTimer = 0;
+        p.pickupCooldown = 0;
+        p.tackleTimer = 0;
+        p.rouletteTimer = 0;
+        p.skillMoveType = 'none';
+        p.skillMoveTimer = 0;
+        p.skillDodgeTimer = 0;
+        p.facing = Math.PI / 2;
+        p.rig.group.position.set(p.x, 0, p.z);
+      });
+      sim.oppTeam.forEach((p) => {
+        p.x = Math.max(2.2, p.homeX);
+        p.z = p.homeZ;
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.switchMomentumTimer = 0;
+        p.pickupCooldown = 0;
+        p.tackleTimer = 0;
+        p.rouletteTimer = 0;
+        p.skillMoveType = 'none';
+        p.skillMoveTimer = 0;
+        p.skillDodgeTimer = 0;
+        p.facing = -Math.PI / 2;
+        p.rig.group.position.set(p.x, 0, p.z);
+      });
+    };
+
     const setupKickoff = (isUserKickoff: boolean, isHalftime = false) => {
       sim.ball.x = 0;
       sim.ball.y = 0.45;
@@ -856,40 +906,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.ball.owner = null;
       sim.ball.pickupCooldown = 0.1;
 
-      sim.powerShotWindup.active = false;
-      sim.powerTrailTimer = 0;
-      sim.rainbowProtectTimer = 0;
-
-      sim.userTeam.forEach((p) => {
-        p.x = Math.min(-2.2, p.homeX);
-        p.z = p.homeZ;
-        p.vx = 0;
-        p.vz = 0;
-        p.diveTimer = 0;
-        p.gkHoldTimer = 0;
-        p.switchMomentumTimer = 0;
-        p.pickupCooldown = 0;
-        p.rouletteTimer = 0;
-        p.skillMoveType = 'none';
-        p.skillMoveTimer = 0;
-        p.skillDodgeTimer = 0;
-        p.facing = Math.PI / 2;
-      });
-      sim.oppTeam.forEach((p) => {
-        p.x = Math.max(2.2, p.homeX);
-        p.z = p.homeZ;
-        p.vx = 0;
-        p.vz = 0;
-        p.diveTimer = 0;
-        p.gkHoldTimer = 0;
-        p.switchMomentumTimer = 0;
-        p.pickupCooldown = 0;
-        p.rouletteTimer = 0;
-        p.skillMoveType = 'none';
-        p.skillMoveTimer = 0;
-        p.skillDodgeTimer = 0;
-        p.facing = -Math.PI / 2;
-      });
+      resetPlayersForKickoffFormation();
 
       const userStriker =
         sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
@@ -900,9 +917,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         userStriker.x = -1.15;
         userStriker.z = 0;
         userStriker.facing = Math.PI / 2;
+        userStriker.rig.group.position.set(userStriker.x, 0, userStriker.z);
         if (oppStriker) {
           oppStriker.x = 7.5;
           oppStriker.z = 0;
+          oppStriker.rig.group.position.set(oppStriker.x, 0, oppStriker.z);
         }
         syncActivePlayer(userStriker);
         setHasPossession(true);
@@ -918,9 +937,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         oppStriker.x = 1.15;
         oppStriker.z = 0;
         oppStriker.facing = -Math.PI / 2;
+        oppStriker.rig.group.position.set(oppStriker.x, 0, oppStriker.z);
+        const oppIdx = sim.oppTeam.indexOf(oppStriker);
+        if (oppIdx >= 0) sim.awayControlledIndex = oppIdx;
         if (userStriker) {
           userStriker.x = -7.5;
           userStriker.z = 0;
+          userStriker.rig.group.position.set(userStriker.x, 0, userStriker.z);
           syncActivePlayer(userStriker);
         }
         setHasPossession(false);
@@ -942,11 +965,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         });
       }
 
-      sim.passTargetLockTimer = 0;
-      sim.lockedReceiverId = null;
-      sim.crossTargetId = null;
-      sim.autoSwitchCheckTimer = 0;
-      sim.setPiece.active = false;
+      sim.kickoffTeam = isUserKickoff ? 'home' : 'away';
       sim.matchPhase = 'KICKOFF_WAIT';
       sim.kickoffState = {
         isUserTeam: isUserKickoff,
@@ -955,14 +974,73 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       };
     };
 
-    secondHalfKickoffRef.current = (aiSubNames: string[]) => {
-      setupKickoff(false, true);
-      if (aiSubNames.length > 0) {
-        setPhasePrompt({
-          title: '2ND HALF · AI KICKOFF',
-          subtitle: `AI Subs: ${aiSubNames.join(', ')} · Defend the restart`,
-        });
+    const startSecondHalfKickoff = (aiSubNames: string[] = []) => {
+      resetPlayersForKickoffFormation();
+
+      const userStriker =
+        sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
+      const oppStriker =
+        sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+
+      if (userStriker) {
+        userStriker.x = -7.5;
+        userStriker.z = 0;
+        userStriker.facing = Math.PI / 2;
+        userStriker.rig.group.position.set(userStriker.x, 0, userStriker.z);
+        syncActivePlayer(userStriker);
       }
+
+      if (oppStriker) {
+        // Place striker 1.05u right of center facing -X so dribbled ball sits at exact (0, 0.45, 0)
+        oppStriker.x = 1.05;
+        oppStriker.z = 0;
+        oppStriker.facing = -Math.PI / 2;
+        oppStriker.rig.group.position.set(oppStriker.x, 0, oppStriker.z);
+        const oppIdx = sim.oppTeam.indexOf(oppStriker);
+        if (oppIdx >= 0) sim.awayControlledIndex = oppIdx;
+      }
+
+      sim.ball.x = 0;
+      sim.ball.y = 0.45;
+      sim.ball.z = 0;
+      sim.ball.vx = 0;
+      sim.ball.vy = 0;
+      sim.ball.vz = 0;
+      sim.ball.curveZ = 0;
+      sim.ball.owner = oppStriker || null;
+      sim.ball.pickupCooldown = 0.22;
+      sim.ball.lastTouchIsUser = false;
+      sim.ball.lastTouchName = oppStriker?.name || 'Striker';
+      ballMesh.position.set(0, 0, 0);
+
+      sim.halftimeTriggered = true;
+      sim.halftimeTimer = 0;
+      sim.kickoffTeam = 'away';
+      sim.kickoffBannerTimer = 2.0;
+      sim.matchPhase = 'PLAYING';
+      sim.kickoffState = {
+        isUserTeam: false,
+        timer: 0,
+        isHalftime: true,
+      };
+      setHasPossession(false);
+
+      const title = '2ND HALF · KICKOFF';
+      const subtitle = isOnlineHost
+        ? `${onlineRef.current?.opponentUsername || 'Opponent'} kickoff`
+        : aiSubNames.length > 0
+          ? `AI Subs: ${aiSubNames.join(', ')} · Live`
+          : 'Away kickoff · Live';
+
+      hudSyncRef.current.banner = null;
+      hudSyncRef.current.phaseTitle = title;
+      hudSyncRef.current.phaseSubtitle = subtitle;
+      setChanceBanner(null);
+      setPhasePrompt({ title, subtitle });
+    };
+
+    secondHalfKickoffRef.current = (aiSubNames: string[]) => {
+      startSecondHalfKickoff(aiSubNames);
     };
 
     const setupGoalKick = (isUserTeam: boolean, exitZ: number) => {
@@ -1146,8 +1224,99 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       setHasPossession(true);
     };
 
+    const initialOnlineState = onlineConfig?.initialState;
     if (modeRef.current === 'vs_attack') {
       setupVSAChance();
+    } else if (initialOnlineState) {
+      // Hydrate live scoreboard, clock, halftime state, ball, and all 22 players when rejoining mid-match
+      scoreRef.current = {
+        user: initialOnlineState.score?.home ?? 0,
+        opp: initialOnlineState.score?.away ?? 0,
+      };
+      setScore({ ...scoreRef.current });
+
+      const initClock = initialOnlineState.clock ?? 0;
+      matchTimeRef.current = initClock;
+      setMatchTime(initClock);
+      sim.halftimeTriggered = initClock >= 45;
+
+      if (initialOnlineState.stoppage?.active) {
+        sim.stoppage = {
+          active: true,
+          half: initialOnlineState.stoppage.baseMinute === 45 ? 1 : 2,
+          baseMinute: initialOnlineState.stoppage.baseMinute,
+          addedMinutes: initialOnlineState.stoppage.addedMinutes,
+          extraElapsed: initialOnlineState.stoppage.extraMinute,
+          inAdvantage: initialOnlineState.stoppage.inAdvantage,
+          defendingHoldTimer: 0,
+        };
+        hudSyncRef.current.stoppage = initialOnlineState.stoppage;
+        setStoppageHud(initialOnlineState.stoppage);
+      }
+
+      sim.userTeam.forEach((p, idx) => {
+        const sp = initialOnlineState.homePlayers?.[idx];
+        if (!sp) return;
+        p.x = sp.x;
+        p.z = sp.z;
+        p.vx = sp.vx;
+        p.vz = sp.vz;
+        p.facing = sp.f;
+        p.stamina = typeof sp.st === 'number' ? sp.st : p.stamina;
+        p.rig.group.position.set(p.x, 0, p.z);
+      });
+      sim.oppTeam.forEach((p, idx) => {
+        const sp = initialOnlineState.awayPlayers?.[idx];
+        if (!sp) return;
+        p.x = sp.x;
+        p.z = sp.z;
+        p.vx = sp.vx;
+        p.vz = sp.vz;
+        p.facing = sp.f;
+        p.stamina = typeof sp.st === 'number' ? sp.st : p.stamina;
+        p.rig.group.position.set(p.x, 0, p.z);
+      });
+
+      const ib = initialOnlineState.ball;
+      if (ib) {
+        sim.ball.x = ib.x;
+        sim.ball.y = ib.y;
+        sim.ball.z = ib.z;
+        sim.ball.vx = ib.vx;
+        sim.ball.vy = ib.vy;
+        sim.ball.vz = ib.vz;
+        const allRec = [...sim.userTeam, ...sim.oppTeam];
+        sim.ball.owner = ib.ownerId ? allRec.find((pl) => pl.id === ib.ownerId) || null : null;
+        ballMesh.position.set(sim.ball.x, Math.max(0, sim.ball.y - 0.45), sim.ball.z);
+      }
+
+      sim.controlledIndex = THREE.MathUtils.clamp(initialOnlineState.ctrlHomeIdx ?? 9, 0, sim.userTeam.length - 1);
+      sim.awayControlledIndex = THREE.MathUtils.clamp(initialOnlineState.ctrlAwayIdx ?? 9, 0, sim.oppTeam.length - 1);
+      sim.kickoffTeam = initialOnlineState.kickoffTeam ?? null;
+
+      if (isOnlineHost) {
+        if (initialOnlineState.matchPhase === 'HALFTIME') {
+          startSecondHalfKickoff();
+        } else if (initialOnlineState.matchPhase === 'KICKOFF_WAIT') {
+          sim.matchPhase = 'KICKOFF_WAIT';
+          sim.kickoffState = {
+            isUserTeam: initialOnlineState.kickoffTeam !== 'away',
+            timer: 1.0,
+            isHalftime: initClock >= 45,
+          };
+        } else {
+          sim.matchPhase = 'PLAYING';
+        }
+        syncActivePlayer(sim.userTeam[sim.controlledIndex]);
+        setHasPossession(Boolean(sim.ball.owner?.isUser));
+      } else {
+        const guestCtrl = sim.oppTeam[sim.awayControlledIndex];
+        if (guestCtrl) {
+          activePlayerIdRef.current = guestCtrl.id;
+          setActivePlayerId(guestCtrl.id);
+        }
+        setHasPossession(Boolean(initialOnlineState.ball?.ownerId?.startsWith('o_')));
+      }
     } else {
       setupKickoff(true, false);
     }
@@ -1328,6 +1497,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         score: { home: scoreRef.current.user, away: scoreRef.current.opp },
         clock: matchTimeRef.current,
         matchPhase: endedRef.current ? 'ENDED' : sim.matchPhase,
+        kickoffTeam: sim.kickoffTeam,
         ctrlHomeIdx: sim.controlledIndex,
         ctrlAwayIdx: sim.awayControlledIndex,
         stoppage: hudSyncRef.current.stoppage,
@@ -1369,20 +1539,25 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         setJoystickVisual({ active: false, dx: 0, dy: 0 });
 
         if (isOnlineHost) {
-          // Keep online H2H synced smoothly across halftime without asymmetric local pause
+          // Brief 1.4s halftime banner before resetting directly into 2nd Half PLAYING + kickoffTeam='away'
           sim.userTeam.forEach((p) => {
             p.stamina = Math.min(100, p.stamina + 10);
           });
           sim.oppTeam.forEach((p) => {
             p.stamina = Math.min(100, p.stamina + 10);
           });
-          setupKickoff(false, true);
-          hudSyncRef.current.phaseTitle = '2ND HALF KICKOFF';
-          hudSyncRef.current.phaseSubtitle = `${onlineRef.current?.opponentUsername || 'Opponent'} kickoff`;
-          setPhasePrompt({
-            title: '2ND HALF KICKOFF',
-            subtitle: `${onlineRef.current?.opponentUsername || 'Opponent'} kickoff`,
-          });
+          sim.matchPhase = 'HALFTIME';
+          sim.halftimeTimer = 1.4;
+          sim.kickoffTeam = 'away';
+          hudSyncRef.current.banner = 'HALF TIME · 45:00';
+          hudSyncRef.current.phaseTitle = 'HALF TIME';
+          hudSyncRef.current.phaseSubtitle = '2nd Half starting...';
+          setChanceBanner('HALF TIME · 45:00');
+          setPhasePrompt({ title: 'HALF TIME', subtitle: '2nd Half starting...' });
+          if (onlineConfig) {
+            hostSyncSeq += 1;
+            void publishHostState(onlineConfig.roomId, buildHostNetState(hostSyncSeq));
+          }
           return;
         }
 
@@ -2039,9 +2214,39 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       if (pausedRef.current || endedRef.current) return;
       const dt = Math.min(rawDt, 0.05);
 
-      // Halftime pause while Team Management overlay is open
+      // Halftime pause (offline Team Management overlay OR brief 1.4s online banner)
       if (sim.matchPhase === 'HALFTIME') {
+        if (isOnlineHost && sim.halftimeTimer > 0) {
+          sim.halftimeTimer -= dt;
+          if (sim.halftimeTimer <= 0) {
+            playWhistleSound();
+            startSecondHalfKickoff();
+            if (onlineConfig) {
+              hostSyncSeq += 1;
+              void publishHostState(onlineConfig.roomId, buildHostNetState(hostSyncSeq));
+            }
+          }
+        }
         return;
+      }
+
+      // Clear brief kickoff banner / kickoffTeam marker once play progresses or ball leaves spot
+      if (sim.matchPhase === 'PLAYING' && (sim.kickoffTeam !== null || sim.kickoffBannerTimer > 0)) {
+        if (sim.kickoffBannerTimer > 0) {
+          sim.kickoffBannerTimer = Math.max(0, sim.kickoffBannerTimer - dt);
+        }
+        const ballMovedFromSpot = Math.hypot(sim.ball.x, sim.ball.z) > 1.25 || sim.ball.owner === null;
+        if (ballMovedFromSpot || sim.kickoffBannerTimer <= 0) {
+          sim.kickoffTeam = null;
+          if (
+            hudSyncRef.current.phaseTitle === '2ND HALF · KICKOFF' ||
+            hudSyncRef.current.phaseTitle === '2ND HALF KICKOFF'
+          ) {
+            hudSyncRef.current.phaseTitle = null;
+            hudSyncRef.current.phaseSubtitle = null;
+            setPhasePrompt(null);
+          }
+        }
       }
 
       // Active Out-of-Bounds Set-Piece Reset Window (~0.8s or early user pass/shoot input)
@@ -2152,12 +2357,34 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           const guestPressedKickoff =
             isOnlineHost &&
             gi.actionSeq !== lastProcessedGuestSeqRef.current.actionSeq &&
-            (gi.action === 'pass' || gi.action === 'through' || gi.action === 'cross');
+            (gi.action === 'pass' || gi.action === 'through' || gi.action === 'cross' || gi.action === 'shoot');
+          const guestMovedJoystick =
+            isOnlineHost && Math.hypot(gi.moveX, gi.moveZ) > 0.12;
 
           if (!isOnlineHost) {
             sim.kickoffState.timer -= dt;
           }
-          if ((!isOnlineHost && sim.kickoffState.timer <= 0) || guestPressedKickoff) {
+          if (guestMovedJoystick && !guestPressedKickoff) {
+            // Guest started dribbling on kickoff: unlock player movement immediately!
+            playWhistleSound();
+            const oppStriker =
+              sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+            if (oppStriker) {
+              const oppIdx = sim.oppTeam.indexOf(oppStriker);
+              if (oppIdx >= 0) sim.awayControlledIndex = oppIdx;
+              oppStriker.x = 1.05;
+              oppStriker.z = 0;
+              sim.ball.owner = oppStriker;
+              sim.ball.lastTouchIsUser = false;
+              sim.ball.lastTouchName = oppStriker.name;
+            }
+            sim.kickoffTeam = null;
+            sim.matchPhase = 'PLAYING';
+            hudSyncRef.current.phaseTitle = null;
+            hudSyncRef.current.phaseSubtitle = null;
+            setPhasePrompt(null);
+            setHasPossession(false);
+          } else if ((!isOnlineHost && sim.kickoffState.timer <= 0) || guestPressedKickoff) {
             if (guestPressedKickoff) {
               lastProcessedGuestSeqRef.current.actionSeq = gi.actionSeq;
             }
@@ -2190,6 +2417,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               sim.awayPassTargetLockTimer = 1.4;
               sim.awayLockedReceiverId = oppMid.id;
             }
+            sim.kickoffTeam = null;
             sim.matchPhase = 'PLAYING';
             hudSyncRef.current.phaseTitle = null;
             hudSyncRef.current.phaseSubtitle = null;
@@ -3620,7 +3848,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       frameId = window.setTimeout(poll, 5);
     }
 
-    let hostSyncSeq = 0;
+    let hostSyncSeq = onlineConfig?.initialState?.seq ?? 0;
     const hostBroadcastInterval = isOnlineHost && onlineConfig
       ? window.setInterval(() => {
           if (disposed || pausedRef.current || endedRef.current) return;
@@ -3630,9 +3858,19 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       : null;
 
     let unsubGuestInput: (() => void) | null = null;
+    let guestInitSeqSynced = false;
     if (isOnlineHost && onlineConfig) {
       unsubGuestInput = subscribeGuestInput(onlineConfig.roomId, (gi) => {
         if (gi) {
+          if (!guestInitSeqSynced) {
+            guestInitSeqSynced = true;
+            if (onlineConfig.initialState || Date.now() - (gi.ts || 0) > 2000) {
+              lastProcessedGuestSeqRef.current = {
+                actionSeq: gi.actionSeq,
+                skillSeq: gi.skillSeq,
+              };
+            }
+          }
           guestInputRef.current = gi;
         }
       });
@@ -3649,12 +3887,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         setMatchTime(st.clock);
         setStoppageHud(st.stoppage ?? null);
         setGoalBanner(st.goalBanner ? { scorer: st.goalBanner.scorer, isUser: st.goalBanner.isHome } : null);
+        setChanceBanner(st.banner ?? null);
         if (!st.phaseTitle) {
           setPhasePrompt(null);
         } else if (st.phaseTitle === 'OPPONENT KICKOFF' || st.phaseTitle === '2ND HALF · OPPONENT KICKOFF') {
           setPhasePrompt({
             title: st.phaseTitle === '2ND HALF · OPPONENT KICKOFF' ? '2ND HALF · YOUR KICKOFF' : 'YOUR KICKOFF',
-            subtitle: 'Press Pass or Cross to kick off',
+            subtitle: 'Press Pass or Dribble to kick off',
+          });
+        } else if (st.phaseTitle === '2ND HALF · KICKOFF') {
+          setPhasePrompt({
+            title: '2ND HALF · YOUR KICKOFF',
+            subtitle: 'Pass or dribble immediately!',
           });
         } else if (st.phaseTitle === 'PRESS PASS TO KICK OFF' || st.phaseTitle === '2ND HALF KICKOFF') {
           setPhasePrompt({

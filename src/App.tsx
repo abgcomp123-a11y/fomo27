@@ -7,17 +7,26 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ScreenType, Player, Squad, DraftPityState, DraftPullResult, DraftPool, Quest, MarketListing, DivisionRank, StarSigningOffer, InventoryItem, OnlineMatchConfig, CloudUserProfile } from './types';
 import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
 import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS } from './data/formations';
-import { computeSquadOvrBreakdown, getNextRankCost, MAX_PLAYER_RANK } from './utils/teamOvr';
+import { computeSquadOvrBreakdown, getNextRankCost, MAX_PLAYER_RANK, resolveSquadLineup } from './utils/teamOvr';
 import {
+  clearActiveMatchFromStorage,
   createCloudAccount,
+  db,
   fetchCloudProfile,
+  fetchMatchRoom,
+  loadActiveMatchFromStorage,
   loginCloudAccount,
+  OnlineRoomRecord,
+  reconnectMatchPresence,
+  saveActiveMatchToStorage,
+  subscribeMatchRoom,
   syncUserProfileToCloud,
 } from './services/firebaseService';
+import { ref as dbRef, set as dbSet } from 'firebase/database';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
 import { AuthScreen } from './components/AuthScreen';
-import { HomeScreen } from './screens/HomeScreen';
+import { HomeScreen, HomeRejoinBannerInfo } from './screens/HomeScreen';
 import { DraftScreen } from './screens/DraftScreen';
 import { MyClubScreen } from './screens/MyClubScreen';
 import { PlayScreen } from './screens/PlayScreen';
@@ -295,6 +304,9 @@ export default function App() {
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('home');
   const [activeMatchMode, setActiveMatchMode] = useState<'vs_attack' | 'h2h' | null>(null);
   const [activeOnlineConfig, setActiveOnlineConfig] = useState<OnlineMatchConfig | undefined>(undefined);
+  const [rejoinRoom, setRejoinRoom] = useState<OnlineRoomRecord | null>(null);
+  const [rejoinRole, setRejoinRole] = useState<'host' | 'guest'>('host');
+  const [rejoinBusy, setRejoinBusy] = useState(false);
   const [packModalData, setPackModalData] = useState<{ packName: string; players: Player[]; bonusShards?: number } | null>(null);
 
   useEffect(() => {
@@ -343,11 +355,43 @@ export default function App() {
     }, 50);
   };
 
-  // On initial mount with a cached active user, pull latest cloud snapshot quietly
+  const buildOnlineConfigFromRoom = (
+    room: OnlineRoomRecord,
+    role: 'host' | 'guest',
+    localUser: string
+  ): OnlineMatchConfig => {
+    const oppUsername =
+      role === 'host'
+        ? room.guest || room.awayUsername || 'Opponent'
+        : room.host || room.homeUsername || 'Opponent';
+    const oppOvr =
+      role === 'host'
+        ? room.guestOvr || room.awayOvr || 120
+        : room.hostOvr || room.homeOvr || 120;
+    const rawLineup = role === 'host' ? room.awayLineup : room.homeLineup;
+    const oppLineup =
+      Array.isArray(rawLineup) && rawLineup.length === 11
+        ? rawLineup
+        : resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+
+    return {
+      roomId: room.roomId,
+      role,
+      localUsername: localUser,
+      opponentUsername: oppUsername,
+      opponentOvr: oppOvr,
+      opponentLineup: oppLineup,
+      initialState: room.state,
+      initialGuestInput: room.guestInput,
+    };
+  };
+
+  // On initial mount with a cached active user, pull cloud snapshot and recover any active online H2H match
   useEffect(() => {
     const initialUser = localStorage.getItem('fc_active_user');
     if (!initialUser) return;
     let cancelled = false;
+
     void fetchCloudProfile(initialUser).then((profile) => {
       if (cancelled) return;
       if (profile) {
@@ -356,10 +400,72 @@ export default function App() {
         cloudHydratedRef.current = true;
       }
     });
+
+    const savedActiveMatch = loadActiveMatchFromStorage();
+    if (savedActiveMatch) {
+      void fetchMatchRoom(savedActiveMatch.roomId).then(async (room) => {
+        if (cancelled) return;
+        const isEnded = !room || room.status === 'finished' || room.state?.matchPhase === 'ENDED';
+        if (isEnded) {
+          clearActiveMatchFromStorage();
+          setRejoinRoom(null);
+          return;
+        }
+        const expectedUser =
+          savedActiveMatch.role === 'host' ? room.homeUsername : room.awayUsername || room.guest;
+        if (expectedUser && expectedUser !== initialUser) {
+          return;
+        }
+        const matchStarted =
+          room.status === 'playing' ||
+          room.status === 'active' ||
+          Boolean(room.awayUsername || room.guest || room.state);
+        if (!matchStarted) {
+          return;
+        }
+
+        await reconnectMatchPresence(room.roomId, savedActiveMatch.role);
+        if (cancelled) return;
+
+        setRejoinRoom(room);
+        setRejoinRole(savedActiveMatch.role);
+        setShowAuthModal(false);
+        setActiveOnlineConfig(buildOnlineConfigFromRoom(room, savedActiveMatch.role, initialUser));
+        setActiveMatchMode('h2h');
+      });
+    }
+
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Keep live Home "Rejoin Live Match" banner synced with Firebase when not currently inside MatchEngine
+  useEffect(() => {
+    if (activeMatchMode || !currentUsername || isGuest) return;
+    const saved = loadActiveMatchFromStorage();
+    if (!saved) {
+      setRejoinRoom(null);
+      return;
+    }
+
+    const unsub = subscribeMatchRoom(saved.roomId, (room) => {
+      if (!room || room.status === 'finished' || room.state?.matchPhase === 'ENDED') {
+        clearActiveMatchFromStorage();
+        setRejoinRoom(null);
+        return;
+      }
+      const matchStarted =
+        room.status === 'playing' ||
+        room.status === 'active' ||
+        Boolean(room.awayUsername || room.guest || room.state);
+      if (matchStarted) {
+        setRejoinRoom(room);
+        setRejoinRole(saved.role);
+      }
+    });
+    return () => unsub();
+  }, [activeMatchMode, currentUsername, isGuest]);
 
   // Auto-sync currencies, OVR, inventory, ranks, Starting XI, bench & quests to Firebase RTDB
   useEffect(() => {
@@ -985,6 +1091,52 @@ export default function App() {
             squad={squad}
             dailyRewardClaimed={dailyRewardClaimedToday}
             onClaimDailyReward={handleClaimDailyReward}
+            rejoinMatch={
+              rejoinRoom
+                ? ({
+                    roomId: rejoinRoom.roomId,
+                    role: rejoinRole,
+                    opponentName:
+                      rejoinRole === 'host'
+                        ? rejoinRoom.guest || rejoinRoom.awayUsername || 'Opponent'
+                        : rejoinRoom.host || rejoinRoom.homeUsername || 'Opponent',
+                    score: rejoinRoom.state?.score || { home: 0, away: 0 },
+                    clock: rejoinRoom.state?.clock || 0,
+                  } as HomeRejoinBannerInfo)
+                : null
+            }
+            rejoinBusy={rejoinBusy}
+            onRejoinMatch={async () => {
+              if (!rejoinRoom || !currentUsername) return;
+              setRejoinBusy(true);
+              const latest = await fetchMatchRoom(rejoinRoom.roomId);
+              if (!latest || latest.status === 'finished' || latest.state?.matchPhase === 'ENDED') {
+                clearActiveMatchFromStorage();
+                setRejoinRoom(null);
+                setRejoinBusy(false);
+                return;
+              }
+              await reconnectMatchPresence(latest.roomId, rejoinRole);
+              saveActiveMatchToStorage({
+                roomId: latest.roomId,
+                role: rejoinRole,
+                opponentName:
+                  rejoinRole === 'host'
+                    ? latest.guest || latest.awayUsername || 'Opponent'
+                    : latest.host || latest.homeUsername || 'Opponent',
+              });
+              setRejoinBusy(false);
+              setActiveOnlineConfig(buildOnlineConfigFromRoom(latest, rejoinRole, currentUsername));
+              setActiveMatchMode('h2h');
+            }}
+            onAbandonRejoinMatch={() => {
+              if (rejoinRoom) {
+                const field = rejoinRole === 'host' ? 'homeConnected' : 'awayConnected';
+                void dbSet(dbRef(db, `matches/${rejoinRoom.roomId}/${field}`), false);
+              }
+              clearActiveMatchFromStorage();
+              setRejoinRoom(null);
+            }}
           />
         )}
         {currentScreen === 'draft' && (
@@ -1028,6 +1180,13 @@ export default function App() {
             isGuest={isGuest}
             onRequireAuth={(mode) => openAuthModal(mode ?? 'register')}
             onStartMatch={(mode, onlineConfig) => {
+              if (onlineConfig) {
+                saveActiveMatchToStorage({
+                  roomId: onlineConfig.roomId,
+                  role: onlineConfig.role,
+                  opponentName: onlineConfig.opponentUsername,
+                });
+              }
               setActiveOnlineConfig(onlineConfig);
               setActiveMatchMode(mode);
             }}
@@ -1110,6 +1269,10 @@ export default function App() {
           teamOvr={teamOvr}
           onlineConfig={activeOnlineConfig}
           onFinishMatch={(_userScore, _oppScore, won) => {
+            if (activeOnlineConfig) {
+              clearActiveMatchFromStorage();
+              setRejoinRoom(null);
+            }
             const fans = won ? 15000 : -3000;
             const coinsEarned = won ? 50000 : 15000;
             const shardsEarned = won ? 500 : 150;

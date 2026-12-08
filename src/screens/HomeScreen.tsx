@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
 import { ScreenType, Squad } from '../types';
 import { TeamOvrBreakdown } from '../utils/teamOvr';
-import { Shield, Sparkles, Gift, CheckCircle2, ArrowUpCircle } from 'lucide-react';
+import { Shield, Sparkles, Gift, CheckCircle2, ArrowUpCircle, Radio, Loader2 } from 'lucide-react';
+
+export interface HomeRejoinBannerInfo {
+  roomId: string;
+  role: 'host' | 'guest';
+  opponentName: string;
+  score: { home: number; away: number };
+  clock: number;
+}
 
 interface HomeScreenProps {
   onNavigate: (screen: ScreenType) => void;
@@ -10,6 +18,10 @@ interface HomeScreenProps {
   squad: Squad;
   dailyRewardClaimed: boolean;
   onClaimDailyReward: () => boolean;
+  rejoinMatch?: HomeRejoinBannerInfo | null;
+  rejoinBusy?: boolean;
+  onRejoinMatch?: () => void;
+  onAbandonRejoinMatch?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -18,6 +30,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   teamOvrBreakdown,
   dailyRewardClaimed,
   onClaimDailyReward,
+  rejoinMatch = null,
+  rejoinBusy = false,
+  onRejoinMatch,
+  onAbandonRejoinMatch,
 }) => {
   const [justClaimed, setJustClaimed] = useState(false);
 
@@ -29,7 +45,53 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 pb-24 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-5 lg:gap-8 overflow-y-auto [-webkit-overflow-scrolling:touch] animate-in fade-in duration-300">
+    <div className="min-h-[100dvh] w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 pb-24 flex flex-col justify-center gap-5 animate-in fade-in duration-300">
+      {rejoinMatch && (
+        <div className="w-full rounded-2xl bg-gradient-to-r from-emerald-950/90 via-cyan-950/90 to-slate-900 border-2 border-emerald-400/70 px-4 sm:px-6 py-3.5 shadow-[0_0_28px_rgba(16,185,129,0.28)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center shrink-0 text-emerald-300">
+              <Radio className="w-5 h-5 animate-pulse" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300">
+                  Live H2H Match Open
+                </span>
+                <span className="text-[10px] font-mono text-cyan-200 bg-black/50 px-2 py-0.5 rounded border border-cyan-500/40">
+                  {rejoinMatch.clock}&apos; · {rejoinMatch.score.home} - {rejoinMatch.score.away}
+                </span>
+              </div>
+              <p className="text-sm font-black text-white truncate mt-0.5">
+                vs {rejoinMatch.opponentName} <span className="text-xs font-mono text-slate-400">#{rejoinMatch.roomId}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {onAbandonRejoinMatch && (
+              <button
+                type="button"
+                onClick={onAbandonRejoinMatch}
+                disabled={rejoinBusy}
+                className="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 disabled:opacity-50"
+              >
+                Leave
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRejoinMatch}
+              disabled={rejoinBusy}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {rejoinBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Rejoin Live Match
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="w-full flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-5 lg:gap-8">
       {/* Left-Side Featured Event Spotlight Banner */}
       <div className="w-full lg:w-[45%] min-h-[300px] lg:h-[380px] rounded-3xl bg-gradient-to-br from-indigo-950 via-slate-900 to-[#070b14] border border-indigo-500/40 p-5 sm:p-6 flex flex-col justify-between gap-4 shadow-[0_0_30px_rgba(99,102,241,0.2)] relative overflow-hidden group">
         <div className="absolute -right-10 -bottom-10 w-48 h-48 bg-indigo-500/15 rounded-full blur-2xl group-hover:bg-indigo-500/25 transition-all" />
@@ -165,6 +227,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );
