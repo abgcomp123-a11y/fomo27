@@ -1,0 +1,5682 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Squad, DivisionRank, InventoryItem, OnlineMatchConfig, MatchPlayerSpec } from '../types';
+import { PLAYERS_DATABASE } from '../data/players';
+import { BENCH_SLOT_COUNT, getPositionCategory } from '../data/formations';
+import { getRankedPlayer, resolveSquadLineup } from '../utils/teamOvr';
+import {
+  attachRoomPresence,
+  db,
+  GuestInputPayload,
+  NetMatchState,
+  publishHostState,
+  round1,
+  sendGuestInput,
+  subscribeGuestInput,
+  subscribeHostState,
+  subscribeMatchRoom,
+  wipeMatchRoom,
+} from '../services/firebaseService';
+import { ref as dbRef, set as dbSet } from 'firebase/database';
+import {
+  buildStadium,
+  createBallMesh,
+  PITCH_LENGTH,
+  PITCH_WIDTH,
+  GOAL_HALF_WIDTH,
+  GOAL_HEIGHT,
+} from '../three/stadiumBuilder';
+import {
+  createPlayerRig,
+  animatePlayerRig,
+  updatePlayerRigNameTag,
+  PlayerRig,
+} from '../three/playerModel';
+import { createAimChevronArrow, createTargetTeammateRing, AimMode } from '../three/aimIndicators';
+import { Trophy, Pause, Play as PlayIcon, Flag, Sparkles, Zap, ArrowRightLeft, WifiOff, Loader2 } from 'lucide-react';
+
+interface MatchEngineProps {
+  mode: 'h2h' | 'vs_attack';
+  squad: Squad;
+  userInventory: InventoryItem[];
+  divisionRank: DivisionRank;
+  teamOvr: number;
+  onlineConfig?: OnlineMatchConfig;
+  onFinishMatch: (userScore: number, oppScore: number, won: boolean) => void;
+  onExit: () => void;
+}
+
+interface SimPlayer {
+  id: string;
+  role: 'GK' | 'DEF' | 'MID' | 'FWD';
+  positionLabel: string;
+  name: string;
+  ovr: number;
+  pace: number;
+  shooting: number;
+  passing: number;
+  stamina: number;
+  isSubbedIn?: boolean;
+  isUser: boolean;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  homeX: number;
+  homeZ: number;
+  facing: number;
+  rig: PlayerRig;
+  rouletteTimer: number;
+  tackleTimer: number;
+  diveTimer: number;
+  diveDuration: number;
+  diveDir: number;
+  diveTargetZ: number;
+  diveHeight: number;
+  gkHoldTimer: number;
+  switchMomentumTimer: number;
+  pickupCooldown: number;
+  skillMoveType: 'none' | 'rainbow' | 'elastico' | 'roulette';
+  skillMoveTimer: number;
+  skillMoveDuration: number;
+  skillDodgeTimer: number;
+  skillDirX: number;
+  skillDirZ: number;
+  skillSide: number;
+}
+
+interface HalftimePitchSlot {
+  simId: string;
+  slotLabel: string;
+  role: SimPlayer['role'];
+  name: string;
+  position: string;
+  ovr: number;
+  pace: number;
+  shooting: number;
+  passing: number;
+  stamina: number;
+  subbedIn: boolean;
+}
+
+interface HalftimeBenchSlot {
+  key: string;
+  name: string;
+  position: string;
+  role: SimPlayer['role'];
+  ovr: number;
+  pace: number;
+  shooting: number;
+  passing: number;
+  stamina: number;
+  subbedOff?: boolean;
+}
+
+// Lazy-initialized Web Audio referee whistle helper
+let _whistleAudioCtx: AudioContext | null = null;
+function playWhistleSound() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!_whistleAudioCtx) {
+      _whistleAudioCtx = new AudioCtx();
+    }
+    if (_whistleAudioCtx.state === 'suspended') {
+      void _whistleAudioCtx.resume();
+    }
+    const ctx = _whistleAudioCtx;
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    const master = ctx.createGain();
+
+    osc1.type = 'sine';
+    osc2.type = 'triangle';
+    osc1.frequency.setValueAtTime(2820, now);
+    osc2.frequency.setValueAtTime(2980, now);
+
+    // Subtle referee pea-whistle trill
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(34, now);
+    lfoGain.gain.setValueAtTime(85, now);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc1.frequency);
+
+    master.gain.setValueAtTime(0.0001, now);
+    master.gain.exponentialRampToValueAtTime(0.11, now + 0.025);
+    master.gain.setValueAtTime(0.1, now + 0.22);
+    master.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+
+    osc1.connect(master);
+    osc2.connect(master);
+    master.connect(ctx.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    lfo.start(now);
+    osc1.stop(now + 0.35);
+    osc2.stop(now + 0.35);
+    lfo.stop(now + 0.35);
+  } catch {
+    // Audio playback may be blocked until user interaction
+  }
+}
+
+// Pre-allocated vectors to avoid GC in render loop
+const _camTarget = new THREE.Vector3(0, 0.8, 0);
+const _camForward = new THREE.Vector3(0, 0, -1);
+
+export const MatchEngine: React.FC<MatchEngineProps> = ({
+  mode,
+  squad,
+  userInventory,
+  teamOvr,
+  onlineConfig,
+  onFinishMatch,
+  onExit,
+}) => {
+  const isOnline = Boolean(onlineConfig);
+  const isOnlineHost = onlineConfig?.role === 'host';
+  const isOnlineGuest = onlineConfig?.role === 'guest';
+  const mountRef = useRef<HTMLDivElement | null>(null);
+
+  const [matchState, setMatchState] = useState<'playing' | 'paused' | 'halftime' | 'ended'>('playing');
+  const [score, setScore] = useState({ user: 0, opp: 0 });
+  const [matchTime, setMatchTime] = useState(mode === 'vs_attack' ? 60 : 0);
+  const [stoppageHud, setStoppageHud] = useState<{
+    active: boolean;
+    baseMinute: 45 | 90;
+    addedMinutes: number;
+    extraMinute: number;
+    inAdvantage: boolean;
+  } | null>(null);
+  const [chanceBanner, setChanceBanner] = useState<string | null>(
+    mode === 'vs_attack' ? 'GREAT CHANCE!' : null
+  );
+  const [phasePrompt, setPhasePrompt] = useState<{ title: string; subtitle?: string } | null>(null);
+  const [goalBanner, setGoalBanner] = useState<{ scorer: string; isUser: boolean } | null>(null);
+  const [reconnectCountdown, setReconnectCountdown] = useState<number | null>(null);
+  const [forfeitVictory, setForfeitVictory] = useState(false);
+  const [matchResult, setMatchResult] = useState<{
+    userScore: number;
+    oppScore: number;
+    won: boolean;
+  } | null>(null);
+
+  // Halftime Substitution Overlay State
+  const [halftimePitch, setHalftimePitch] = useState<HalftimePitchSlot[]>([]);
+  const [halftimeBench, setHalftimeBench] = useState<HalftimeBenchSlot[]>([]);
+  const [subsRemaining, setSubsRemaining] = useState(3);
+  const [selectedPitchIdx, setSelectedPitchIdx] = useState<number | null>(null);
+  const [selectedBenchIdx, setSelectedBenchIdx] = useState<number | null>(null);
+
+  // HUD dynamic state
+  const [hasPossession, setHasPossession] = useState(!isOnlineGuest);
+  const [activePlayerId, setActivePlayerId] = useState(isOnlineGuest ? 'o_9' : 'u_9');
+  const [shootCharge, setShootCharge] = useState(0);
+  const [passChargeHud, setPassChargeHud] = useState<{
+    mode: 'pass' | 'through' | 'cross' | null;
+    charge: number;
+  }>({
+    mode: null,
+    charge: 0,
+  });
+  const [shotModAim, setShotModAim] = useState<'normal' | 'finesse' | 'power' | 'chip'>('normal');
+  const [skillGestureAim, setSkillGestureAim] = useState<'none' | 'rainbow' | 'elastico' | 'roulette'>('none');
+  const [skillCooldownHud, setSkillCooldownHud] = useState(0);
+  const [isCrossAim, setIsCrossAim] = useState(false);
+  const [joystickVisual, setJoystickVisual] = useState({ active: false, dx: 0, dy: 0 });
+
+  // Refs for mutable loop access without tearing down Three.js
+  const activePlayerIdRef = useRef(isOnlineGuest ? 'o_9' : 'u_9');
+  const matchTimeRef = useRef(mode === 'vs_attack' ? 60 : 0);
+  const scoreRef = useRef({ user: 0, opp: 0 });
+  const pausedRef = useRef(false);
+  const manualPauseRef = useRef(false);
+  const disconnectPausedRef = useRef(false);
+  const endedRef = useRef(false);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const onlineRef = useRef(onlineConfig);
+  onlineRef.current = onlineConfig;
+  const cameraBasisRef = useRef({ fwdX: 0, fwdZ: -1, rightX: 1, rightZ: 0 });
+  const secondHalfKickoffRef = useRef<((aiSubNames: string[]) => void) | null>(null);
+
+  // Online sync refs
+  const guestInputRef = useRef<GuestInputPayload>({
+    moveX: 0,
+    moveZ: 0,
+    sprint: false,
+    press: false,
+    action: 'none',
+    actionSeq: 0,
+    charge: 0.4,
+    shotType: 'normal',
+    skill: 'none',
+    skillSeq: 0,
+    ts: 0,
+  });
+  const lastProcessedGuestSeqRef = useRef({ actionSeq: 0, skillSeq: 0 });
+  const netStateTargetRef = useRef<NetMatchState | null>(null);
+  const guestSendStateRef = useRef({
+    actionSeq: 0,
+    skillSeq: 0,
+    lastMoveX: 0,
+    lastMoveZ: 0,
+    lastSprint: false,
+    lastPress: false,
+    lastSentAt: 0,
+  });
+  const hudSyncRef = useRef<{
+    banner: string | null;
+    phaseTitle: string | null;
+    phaseSubtitle: string | null;
+    goalBanner: { scorer: string; isHome: boolean } | null;
+    stoppage: {
+      active: boolean;
+      baseMinute: 45 | 90;
+      addedMinutes: number;
+      extraMinute: number;
+      inAdvantage: boolean;
+    } | null;
+  }>({
+    banner: null,
+    phaseTitle: null,
+    phaseSubtitle: null,
+    goalBanner: null,
+    stoppage: null,
+  });
+
+  const callbacksRef = useRef({ onFinishMatch });
+  callbacksRef.current = { onFinishMatch };
+
+  const simRef = useRef({
+    matchPhase: 'PLAYING' as
+      | 'PLAYING'
+      | 'KICKOFF_WAIT'
+      | 'GOAL_KICK_WAIT'
+      | 'SET_PIECE_WAIT'
+      | 'HALFTIME',
+    kickoffState: {
+      isUserTeam: true,
+      timer: 0,
+      isHalftime: false,
+    },
+    halftimeTriggered: false,
+    halftimeTimer: 0,
+    halfStoppageEvents: 0,
+    stoppage: {
+      active: false,
+      half: 1 as 1 | 2,
+      baseMinute: 45 as 45 | 90,
+      addedMinutes: 2,
+      extraElapsed: 0,
+      inAdvantage: false,
+      defendingHoldTimer: 0,
+    },
+    goalKickState: {
+      isUserTeam: true,
+      spotX: -45.6,
+      spotZ: 7.6,
+      aimAngle: Math.PI / 2,
+      aiTimer: 0,
+    },
+    ball: {
+      x: 0,
+      y: 0.45,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      curveZ: 0,
+      owner: null as SimPlayer | null,
+      lastTouchIsUser: true,
+      lastTouchName: 'Striker',
+      pickupCooldown: 0,
+    },
+    userTeam: [] as SimPlayer[],
+    oppTeam: [] as SimPlayer[],
+    controlledIndex: 9,
+    awayControlledIndex: 9,
+    awayPassTargetLockTimer: 0,
+    awayLockedReceiverId: null as string | null,
+    awayCrossTargetId: null as string | null,
+    awayCrossDestX: 0,
+    awayCrossDestZ: 0,
+    awayAutoSwitchCheckTimer: 0,
+    awayAutoSwitchCooldown: 0,
+    awaySkillCooldown: 0,
+    awayPowerShotWindup: {
+      active: false,
+      timer: 0,
+      duration: 0.35,
+      shooterId: null as string | null,
+      charge: 0.85,
+      isAirborne: false,
+    },
+    joystick: {
+      active: false,
+      touchId: null as number | null,
+      startX: 0,
+      startY: 0,
+      dirX: 0,
+      dirZ: 0,
+      power: 0,
+    },
+    keys: {
+      up: false,
+      down: false,
+      left: false,
+      right: false,
+      sprint: false,
+    },
+    sprintHeld: false,
+    pressHeld: false,
+    lastSprintTap: 0,
+    skillCooldown: 0,
+    rainbowProtectTimer: 0,
+    powerTrailTimer: 0,
+    skillGesture: {
+      active: false,
+      pointerId: null as number | null,
+      startX: 0,
+      startY: 0,
+      triggered: false,
+      preview: 'none' as 'none' | 'rainbow' | 'elastico' | 'roulette',
+    },
+    shootTouch: {
+      active: false,
+      pointerId: null as number | null,
+      startX: 0,
+      startY: 0,
+      charge: 0,
+      modifier: 'normal' as 'normal' | 'finesse' | 'power' | 'chip',
+    },
+    powerShotWindup: {
+      active: false,
+      timer: 0,
+      duration: 0.35,
+      shooterId: null as string | null,
+      charge: 0.85,
+      isAirborne: false,
+    },
+    passCharge: {
+      active: false,
+      isThrough: false,
+      isCross: false,
+      pointerId: null as number | null,
+      startY: 0,
+      charge: 0.3,
+    },
+    goalResetTimer: 0,
+    goalConcedingUser: false,
+    vsaTurnIdleTimer: 0,
+    autoSwitchCheckTimer: 0,
+    autoSwitchCooldown: 0,
+    passTargetLockTimer: 0,
+    lockedReceiverId: null as string | null,
+    crossTargetId: null as string | null,
+    crossDestX: 0,
+    crossDestZ: 0,
+    setPiece: {
+      active: false,
+      type: 'THROW-IN' as 'THROW-IN' | 'GOAL KICK' | 'CORNER',
+      isUserTeam: true,
+      spotX: 0,
+      spotZ: 0,
+      timer: 0,
+      taker: null as SimPlayer | null,
+    },
+  });
+
+  const emitGuestAction = (
+    overrides: Partial<
+      Pick<GuestInputPayload, 'action' | 'charge' | 'shotType' | 'skill'>
+    > & { triggerAction?: boolean; triggerSkill?: boolean }
+  ) => {
+    const cfg = onlineRef.current;
+    if (!cfg || cfg.role !== 'guest') return;
+    const sim = simRef.current;
+    const dir = getScreenDirectionalInput();
+    const gState = guestSendStateRef.current;
+    if (overrides.triggerAction) gState.actionSeq += 1;
+    if (overrides.triggerSkill) gState.skillSeq += 1;
+    const mx = dir.hasInput ? round1(dir.x) : 0;
+    const mz = dir.hasInput ? round1(dir.z) : 0;
+    gState.lastMoveX = mx;
+    gState.lastMoveZ = mz;
+    gState.lastSprint = sim.sprintHeld;
+    gState.lastPress = sim.pressHeld;
+    gState.lastSentAt = performance.now();
+
+    void sendGuestInput(cfg.roomId, {
+      moveX: mx,
+      moveZ: mz,
+      sprint: sim.sprintHeld,
+      press: sim.pressHeld,
+      action: overrides.action ?? 'none',
+      actionSeq: gState.actionSeq,
+      charge: overrides.charge ?? 0.5,
+      shotType: overrides.shotType ?? 'normal',
+      skill: overrides.skill ?? 'none',
+      skillSeq: gState.skillSeq,
+      ts: Date.now(),
+    });
+  };
+
+  const syncActivePlayer = (player: SimPlayer | undefined) => {
+    if (!player || player.role === 'GK') return;
+    const idx = simRef.current.userTeam.indexOf(player);
+    if (idx >= 0) {
+      simRef.current.controlledIndex = idx;
+    }
+    if (isOnlineGuest) return;
+    if (activePlayerIdRef.current !== player.id) {
+      activePlayerIdRef.current = player.id;
+      setActivePlayerId(player.id);
+    }
+  };
+
+  const getScreenDirectionalInput = () => {
+    const sim = simRef.current;
+    let screenRight = sim.joystick.active ? sim.joystick.dirX : 0;
+    let screenUp = sim.joystick.active ? -sim.joystick.dirZ : 0;
+    if (sim.keys.left) screenRight -= 1;
+    if (sim.keys.right) screenRight += 1;
+    if (sim.keys.up) screenUp += 1;
+    if (sim.keys.down) screenUp -= 1;
+
+    const mag = Math.hypot(screenRight, screenUp);
+    if (mag > 0.05) {
+      const clampedMag = Math.min(1, mag);
+      const sr = screenRight / mag;
+      const su = screenUp / mag;
+      const b = cameraBasisRef.current;
+      const wx = sr * b.rightX + su * b.fwdX;
+      const wz = sr * b.rightZ + su * b.fwdZ;
+      const wMag = Math.max(1e-5, Math.hypot(wx, wz));
+      return {
+        hasInput: true,
+        mag: clampedMag,
+        x: wx / wMag,
+        z: wz / wMag,
+      };
+    }
+
+    return { hasInput: false, mag: 0, x: 0, z: 0 };
+  };
+
+  const getAimVector = (actor?: SimPlayer) => {
+    const dir = getScreenDirectionalInput();
+    if (dir.hasInput) {
+      return { x: dir.x, z: dir.z, angle: Math.atan2(dir.x, dir.z), hasInput: true };
+    }
+    // Fall back to player's facing direction only when no direction input is pressed
+    if (actor) {
+      const nx = Math.sin(actor.facing);
+      const nz = Math.cos(actor.facing);
+      return { x: nx, z: nz, angle: actor.facing, hasInput: false };
+    }
+    return { x: 1, z: 0, angle: Math.PI / 2, hasInput: false };
+  };
+
+  const findBestPassTarget = (
+    passer: SimPlayer,
+    aimX: number,
+    aimZ: number,
+    isThrough: boolean,
+    charge: number
+  ): SimPlayer | null => {
+    let best: SimPlayer | null = null;
+    let bestScore = -Infinity;
+    const normCharge = THREE.MathUtils.clamp((charge - 0.3) / 0.7, 0, 1);
+    const idealDist = isThrough ? 15 + normCharge * 25 : 10 + normCharge * 24;
+
+    simRef.current.userTeam.forEach((mate) => {
+      if (mate === passer || mate.role === 'GK') return;
+      const dx = mate.x - passer.x;
+      const dz = mate.z - passer.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.75) return;
+
+      const dirDot = (dx / dist) * aimX + (dz / dist) * aimZ;
+      // 70-degree cone filter (cos 70° ≈ 0.34)
+      if (dirDot < 0.34) return;
+
+      // Prioritize alignment first, distance match to button hold duration second
+      const alignmentScore = dirDot * 14.0;
+      const distScore = -Math.abs(dist - idealDist) * 0.08;
+      const sc = alignmentScore + distScore;
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = mate;
+      }
+    });
+    return best;
+  };
+
+  // Resolve up to 7 bench players from My Club (falling back to top unused inventory if bench slots are unconfigured)
+  const resolveBench = (): HalftimeBenchSlot[] => {
+    const slottedBench = Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null)
+      .filter((id): id is string => Boolean(id));
+
+    const toBenchSlot = (inv: InventoryItem): HalftimeBenchSlot | null => {
+      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      if (!p) return null;
+      const ranked = getRankedPlayer(p, inv.rank ?? 0, inv.level);
+      return {
+        key: inv.instanceId,
+        name: p.shortName,
+        position: p.position,
+        role: getPositionCategory(p.position),
+        ovr: ranked.ovr,
+        pace: ranked.pace,
+        shooting: ranked.shooting,
+        passing: ranked.passing,
+        stamina: 100,
+        subbedOff: false,
+      };
+    };
+
+    const resolvedFromBench = slottedBench
+      .map((instId) => userInventory.find((i) => i.instanceId === instId))
+      .filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+      .map(toBenchSlot)
+      .filter((item): item is HalftimeBenchSlot => Boolean(item));
+
+    if (resolvedFromBench.length > 0) {
+      return resolvedFromBench;
+    }
+
+    const activeIds = new Set(Object.values(squad.positions).filter(Boolean) as string[]);
+    return userInventory
+      .filter((inv) => !activeIds.has(inv.instanceId))
+      .map(toBenchSlot)
+      .filter((item): item is HalftimeBenchSlot => Boolean(item))
+      .sort((a, b) => b.ovr - a.ovr)
+      .slice(0, BENCH_SLOT_COUNT);
+  };
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    // 1. Detect Software WebGL
+    const isSoftwareGl = (() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    // 2. Renderer Setup
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // 3. Scene, Fog & Studio Environment
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x060b16);
+    scene.fog = new THREE.FogExp2(0x060b16, 0.0042);
+
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    pmremGenerator.dispose();
+
+    // 4. Elevated Tele Broadcast Camera
+    const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
+    const camera = new THREE.PerspectiveCamera(46, aspect, 0.5, 320);
+    camera.position.set(0, 26, 35);
+    camera.lookAt(0, 0, 0);
+
+    // 5. Stadium Lighting Rig (Warm Key + Cool Hemisphere)
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x0f291e, 0.85);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.8);
+    sunLight.position.set(22, 46, 28);
+    sunLight.castShadow = !isSoftwareGl;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 140;
+    sunLight.shadow.camera.left = -62;
+    sunLight.shadow.camera.right = 62;
+    sunLight.shadow.camera.top = 42;
+    sunLight.shadow.camera.bottom = -42;
+    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.normalBias = 0.02;
+    scene.add(sunLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.65);
+    rimLight.position.set(-28, 30, -34);
+    scene.add(rimLight);
+
+    // 6. Build 3D Stadium & Ball
+    const stadium = buildStadium(renderer);
+    scene.add(stadium.group);
+
+    const ballMesh = createBallMesh();
+    scene.add(ballMesh);
+
+    // Power Shot Glowing Trail Pool (zero per-frame allocations)
+    const POWER_TRAIL_COUNT = 16;
+    const trailGeo = new THREE.SphereGeometry(0.36, 10, 10);
+    const auraGeo = new THREE.SphereGeometry(0.68, 12, 12);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const powerAuraMesh = new THREE.Mesh(auraGeo, auraMat);
+    powerAuraMesh.visible = false;
+    scene.add(powerAuraMesh);
+
+    const powerTrailGroup = new THREE.Group();
+    powerTrailGroup.visible = false;
+    scene.add(powerTrailGroup);
+
+    const trailMeshes: THREE.Mesh[] = [];
+    const trailMats: THREE.MeshBasicMaterial[] = [];
+    const trailHistory: Array<{ x: number; y: number; z: number }> = [];
+    const tmpColor = new THREE.Color();
+    for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
+      const t = i / (POWER_TRAIL_COUNT - 1);
+      tmpColor.setHex(0xfef9c3).lerp(new THREE.Color(t < 0.45 ? 0xf59e0b : 0xef4444), t);
+      const mat = new THREE.MeshBasicMaterial({
+        color: tmpColor.clone(),
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(trailGeo, mat);
+      powerTrailGroup.add(mesh);
+      trailMeshes.push(mesh);
+      trailMats.push(mat);
+      trailHistory.push({ x: 0, y: 0.45, z: 0 });
+    }
+    let lastTrailTimer = 0;
+
+    const aimArrow = createAimChevronArrow();
+    scene.add(aimArrow.group);
+
+    const targetRing = createTargetTeammateRing();
+    scene.add(targetRing.group);
+
+    // 7. Spawn 11v11 Teams from Active My Club Squad (or Online Opponent Lineup)
+    const localSpecs: MatchPlayerSpec[] = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+    const mirrorSpecs = (specs: MatchPlayerSpec[]): MatchPlayerSpec[] =>
+      specs.map((sp) => ({ ...sp, hx: -sp.hx, hz: -sp.hz }));
+
+    const defaultOppSpecs: MatchPlayerSpec[] = [
+      { role: 'GK', slotLabel: 'GK', name: 'Courtois', ovr: 123, pace: 92, shooting: 95, passing: 93, hx: 50.2, hz: 0 },
+      { role: 'DEF', slotLabel: 'LB', name: 'Theo', ovr: 122, pace: 99, shooting: 80, passing: 87, hx: 29, hz: 20 },
+      { role: 'DEF', slotLabel: 'CB', name: 'Maldini', ovr: 124, pace: 95, shooting: 65, passing: 88, hx: 34, hz: 7.5 },
+      { role: 'DEF', slotLabel: 'CB', name: 'Van Dijk', ovr: 123, pace: 90, shooting: 60, passing: 85, hx: 34, hz: -7.5 },
+      { role: 'DEF', slotLabel: 'RB', name: 'C. Alberto', ovr: 122, pace: 96, shooting: 78, passing: 89, hx: 29, hz: -20 },
+      { role: 'MID', slotLabel: 'CDM', name: 'Rodri', ovr: 122, pace: 82, shooting: 86, passing: 94, hx: 19, hz: 0 },
+      { role: 'MID', slotLabel: 'CM', name: 'Gullit', ovr: 124, pace: 96, shooting: 95, passing: 95, hx: 10, hz: 13 },
+      { role: 'MID', slotLabel: 'CM', name: 'Zidane', ovr: 124, pace: 95, shooting: 97, passing: 99, hx: 10, hz: -13 },
+      { role: 'FWD', slotLabel: 'LW', name: 'Vini Jr', ovr: 123, pace: 100, shooting: 92, passing: 90, hx: 4, hz: 18 },
+      { role: 'FWD', slotLabel: 'ST', name: 'Pelé', ovr: 124, pace: 99, shooting: 99, passing: 96, hx: 2, hz: 0 },
+      { role: 'FWD', slotLabel: 'RW', name: 'Mbappé', ovr: 124, pace: 101, shooting: 98, passing: 92, hx: 4, hz: -18 },
+    ];
+
+    const userSpecs: MatchPlayerSpec[] =
+      isOnlineGuest && onlineConfig?.opponentLineup?.length === 11
+        ? onlineConfig.opponentLineup
+        : localSpecs;
+
+    const oppSpecs: MatchPlayerSpec[] =
+      isOnlineGuest
+        ? mirrorSpecs(localSpecs)
+        : isOnlineHost && onlineConfig?.opponentLineup?.length === 11
+          ? mirrorSpecs(onlineConfig.opponentLineup)
+          : defaultOppSpecs;
+
+    const sim = simRef.current;
+    sim.userTeam = userSpecs.map((sp, i) => {
+      const rig = createPlayerRig(sp.name, sp.ovr, true, sp.role === 'GK');
+      rig.group.position.set(sp.hx, 0, sp.hz);
+      scene.add(rig.group);
+      return {
+        id: `u_${i}`,
+        role: sp.role,
+        positionLabel: sp.slotLabel,
+        name: sp.name,
+        ovr: sp.ovr,
+        pace: sp.pace,
+        shooting: sp.shooting,
+        passing: sp.passing,
+        stamina: 100,
+        isSubbedIn: false,
+        isUser: true,
+        x: sp.hx,
+        z: sp.hz,
+        vx: 0,
+        vz: 0,
+        homeX: sp.hx,
+        homeZ: sp.hz,
+        facing: Math.PI / 2,
+        rig,
+        rouletteTimer: 0,
+        tackleTimer: 0,
+        diveTimer: 0,
+        diveDuration: 0.75,
+        diveDir: 1,
+        diveTargetZ: 0,
+        diveHeight: 1.0,
+        gkHoldTimer: 0,
+        switchMomentumTimer: 0,
+        pickupCooldown: 0,
+        skillMoveType: 'none',
+        skillMoveTimer: 0,
+        skillMoveDuration: 0,
+        skillDodgeTimer: 0,
+        skillDirX: 1,
+        skillDirZ: 0,
+        skillSide: 1,
+      };
+    });
+
+    sim.oppTeam = oppSpecs.map((sp, i) => {
+      const rig = createPlayerRig(sp.name, sp.ovr, false, sp.role === 'GK');
+      rig.group.position.set(sp.hx, 0, sp.hz);
+      scene.add(rig.group);
+      return {
+        id: `o_${i}`,
+        role: sp.role,
+        positionLabel: sp.slotLabel,
+        name: sp.name,
+        ovr: sp.ovr,
+        pace: sp.pace,
+        shooting: sp.shooting,
+        passing: sp.passing,
+        stamina: 100,
+        isSubbedIn: false,
+        isUser: false,
+        x: sp.hx,
+        z: sp.hz,
+        vx: 0,
+        vz: 0,
+        homeX: sp.hx,
+        homeZ: sp.hz,
+        facing: -Math.PI / 2,
+        rig,
+        rouletteTimer: 0,
+        tackleTimer: 0,
+        diveTimer: 0,
+        diveDuration: 0.75,
+        diveDir: 1,
+        diveTargetZ: 0,
+        diveHeight: 1.0,
+        gkHoldTimer: 0,
+        switchMomentumTimer: 0,
+        pickupCooldown: 0,
+        skillMoveType: 'none',
+        skillMoveTimer: 0,
+        skillMoveDuration: 0,
+        skillDodgeTimer: 0,
+        skillDirX: -1,
+        skillDirZ: 0,
+        skillSide: 1,
+      };
+    });
+
+    const setupKickoff = (isUserKickoff: boolean, isHalftime = false) => {
+      sim.ball.x = 0;
+      sim.ball.y = 0.45;
+      sim.ball.z = 0;
+      sim.ball.vx = 0;
+      sim.ball.vy = 0;
+      sim.ball.vz = 0;
+      sim.ball.curveZ = 0;
+      sim.ball.owner = null;
+      sim.ball.pickupCooldown = 0.1;
+
+      sim.powerShotWindup.active = false;
+      sim.powerTrailTimer = 0;
+      sim.rainbowProtectTimer = 0;
+
+      sim.userTeam.forEach((p) => {
+        p.x = Math.min(-2.2, p.homeX);
+        p.z = p.homeZ;
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.switchMomentumTimer = 0;
+        p.pickupCooldown = 0;
+        p.rouletteTimer = 0;
+        p.skillMoveType = 'none';
+        p.skillMoveTimer = 0;
+        p.skillDodgeTimer = 0;
+        p.facing = Math.PI / 2;
+      });
+      sim.oppTeam.forEach((p) => {
+        p.x = Math.max(2.2, p.homeX);
+        p.z = p.homeZ;
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.switchMomentumTimer = 0;
+        p.pickupCooldown = 0;
+        p.rouletteTimer = 0;
+        p.skillMoveType = 'none';
+        p.skillMoveTimer = 0;
+        p.skillDodgeTimer = 0;
+        p.facing = -Math.PI / 2;
+      });
+
+      const userStriker =
+        sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
+      const oppStriker =
+        sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+
+      if (isUserKickoff && userStriker) {
+        userStriker.x = -1.15;
+        userStriker.z = 0;
+        userStriker.facing = Math.PI / 2;
+        if (oppStriker) {
+          oppStriker.x = 7.5;
+          oppStriker.z = 0;
+        }
+        syncActivePlayer(userStriker);
+        setHasPossession(true);
+        const koTitle = 'PRESS PASS TO KICK OFF';
+        const koSub = 'J / Pass button or C / Q to launch';
+        hudSyncRef.current.phaseTitle = koTitle;
+        hudSyncRef.current.phaseSubtitle = koSub;
+        setPhasePrompt({
+          title: koTitle,
+          subtitle: koSub,
+        });
+      } else if (oppStriker) {
+        oppStriker.x = 1.15;
+        oppStriker.z = 0;
+        oppStriker.facing = -Math.PI / 2;
+        if (userStriker) {
+          userStriker.x = -7.5;
+          userStriker.z = 0;
+          syncActivePlayer(userStriker);
+        }
+        setHasPossession(false);
+        const oppKoTitle = isOnlineHost
+          ? isHalftime
+            ? '2ND HALF · OPPONENT KICKOFF'
+            : 'OPPONENT KICKOFF'
+          : isHalftime
+            ? '2ND HALF · AI KICKOFF'
+            : 'AI KICKOFF';
+        const oppKoSub = isOnlineHost
+          ? 'Waiting for opponent kickoff'
+          : 'Defend the restart';
+        hudSyncRef.current.phaseTitle = oppKoTitle;
+        hudSyncRef.current.phaseSubtitle = oppKoSub;
+        setPhasePrompt({
+          title: oppKoTitle,
+          subtitle: oppKoSub,
+        });
+      }
+
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.crossTargetId = null;
+      sim.autoSwitchCheckTimer = 0;
+      sim.setPiece.active = false;
+      sim.matchPhase = 'KICKOFF_WAIT';
+      sim.kickoffState = {
+        isUserTeam: isUserKickoff,
+        timer: isUserKickoff ? 0 : 1.5,
+        isHalftime,
+      };
+    };
+
+    secondHalfKickoffRef.current = (aiSubNames: string[]) => {
+      setupKickoff(false, true);
+      if (aiSubNames.length > 0) {
+        setPhasePrompt({
+          title: '2ND HALF · AI KICKOFF',
+          subtitle: `AI Subs: ${aiSubNames.join(', ')} · Defend the restart`,
+        });
+      }
+    };
+
+    const setupGoalKick = (isUserTeam: boolean, exitZ: number) => {
+      const halfLen = PITCH_LENGTH / 2 - 1.2; // 50.8
+      const sideSign = isUserTeam ? -1 : 1;
+      const spotX = sideSign * (halfLen - 5.2); // 6-yard box corner (±45.6)
+      const spotZ = exitZ >= 0 ? 7.6 : -7.6;
+
+      sim.ball.owner = null;
+      sim.ball.x = spotX;
+      sim.ball.y = 0.45;
+      sim.ball.z = spotZ;
+      sim.ball.vx = 0;
+      sim.ball.vy = 0;
+      sim.ball.vz = 0;
+      sim.ball.curveZ = 0;
+      sim.ball.pickupCooldown = 0.1;
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.crossTargetId = null;
+      sim.setPiece.active = false;
+
+      const gkTeam = isUserTeam ? sim.userTeam : sim.oppTeam;
+      const gk = gkTeam.find((p) => p.role === 'GK') || gkTeam[0];
+
+      // Clear all outfield players outside the penalty box (|x| < 33.5 or |z| > 19.5)
+      [...sim.userTeam, ...sim.oppTeam].forEach((p) => {
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.pickupCooldown = 0;
+        if (p === gk) return;
+        if (p.role === 'GK') {
+          p.x = p.isUser ? -50.2 : 50.2;
+          p.z = 0;
+          return;
+        }
+        // Place outfield players cleanly outside the active penalty box
+        if (isUserTeam) {
+          p.x = p.isUser
+            ? THREE.MathUtils.clamp(Math.max(-31, p.homeX + 10), -32, 24)
+            : THREE.MathUtils.clamp(Math.max(-29, p.homeX), -29, 36);
+        } else {
+          p.x = !p.isUser
+            ? THREE.MathUtils.clamp(Math.min(31, p.homeX - 10), -24, 32)
+            : THREE.MathUtils.clamp(Math.min(29, p.homeX), -36, 29);
+        }
+        if (Math.abs(p.x - sideSign * halfLen) < 17.5 && Math.abs(p.z) < 19.5) {
+          p.x = sideSign * (halfLen - 18.2);
+        }
+        p.facing = isUserTeam ? Math.PI / 2 : -Math.PI / 2;
+      });
+
+      const defaultAim = isUserTeam ? Math.PI / 2 : -Math.PI / 2;
+      if (gk) {
+        gk.x = spotX - Math.sin(defaultAim) * 1.15;
+        gk.z = spotZ - Math.cos(defaultAim) * 1.15;
+        gk.facing = defaultAim;
+      }
+
+      sim.matchPhase = 'GOAL_KICK_WAIT';
+      sim.goalKickState = {
+        isUserTeam,
+        spotX,
+        spotZ,
+        aimAngle: defaultAim,
+        aiTimer: 1.2,
+      };
+      setHasPossession(isUserTeam);
+      setChanceBanner(null);
+      const gkPrompt = isUserTeam
+        ? {
+            title: 'GOAL KICK',
+            subtitle: 'Aim ←/→ · Pass (J), Cross (C/Q/↑Pass), or Shoot (Space)',
+          }
+        : {
+            title: 'OPPONENT GOAL KICK',
+            subtitle: 'Preparing restart...',
+          };
+      hudSyncRef.current.phaseTitle = gkPrompt.title;
+      hudSyncRef.current.phaseSubtitle = gkPrompt.subtitle;
+      setPhasePrompt(gkPrompt);
+    };
+
+    const setupVSAChance = () => {
+      // OVR-based chance quality calculation (comparing user teamOvr vs 121 opponent baseline)
+      const ovrDiff = teamOvr - 121;
+      const greatProb = THREE.MathUtils.clamp(0.45 + ovrDiff * 0.05, 0.25, 0.75);
+      const goodProb = THREE.MathUtils.clamp(0.35, 0.2, 0.5);
+      const r = Math.random();
+      const chanceType: 'GREAT' | 'GOOD' | 'BASIC' =
+        r < greatProb ? 'GREAT' : r < greatProb + goodProb ? 'GOOD' : 'BASIC';
+
+      let startX = 24;
+      if (chanceType === 'GREAT') {
+        startX = 28;
+        setChanceBanner('GREAT CHANCE!');
+      } else if (chanceType === 'GOOD') {
+        startX = 12;
+        setChanceBanner('GOOD CHANCE');
+      } else {
+        startX = -2;
+        setChanceBanner('BASIC CHANCE');
+      }
+      window.setTimeout(() => setChanceBanner(null), 1300);
+
+      // Position all 11 attackers and defenders for the scenario (both GKs explicitly placed on goal lines!)
+      sim.userTeam.forEach((p, idx) => {
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.switchMomentumTimer = 0;
+        p.pickupCooldown = 0;
+        if (p.role === 'GK') {
+          p.x = -50.2;
+          p.z = 0;
+        } else if (idx === 9) {
+          p.x = startX;
+          p.z = -1.5;
+        } else if (p.role === 'FWD') {
+          p.x = startX + 2.5;
+          p.z = idx === 8 ? -13 : 13;
+        } else if (p.role === 'MID') {
+          p.x = idx === 5 ? startX - 13 : startX - 8;
+          p.z = p.homeZ * 0.85;
+        } else {
+          p.x = startX - 22;
+          p.z = p.homeZ * 0.85;
+        }
+        p.vx = 0;
+        p.vz = 0;
+        p.facing = Math.PI / 2;
+      });
+
+      sim.oppTeam.forEach((p, idx) => {
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.switchMomentumTimer = 0;
+        p.pickupCooldown = 0;
+        if (p.role === 'GK') {
+          p.x = 50.2;
+          p.z = 0;
+        } else if (p.role === 'DEF') {
+          if (chanceType === 'GREAT') {
+            p.x = idx === 2 || idx === 3 ? 39 : 36;
+            p.z = idx === 2 ? 8 : idx === 3 ? 16 : p.homeZ * 0.95;
+          } else {
+            p.x = chanceType === 'GOOD' ? 32 : 24;
+            p.z = p.homeZ * 0.7;
+          }
+        } else if (p.role === 'MID') {
+          p.x = chanceType === 'BASIC' ? 16 : 8;
+          p.z = p.homeZ * 0.8;
+        } else {
+          p.x = -12;
+          p.z = p.homeZ * 0.7;
+        }
+        p.vx = 0;
+        p.vz = 0;
+        p.facing = -Math.PI / 2;
+      });
+
+      const starterForward = sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
+      syncActivePlayer(starterForward);
+      sim.matchPhase = 'PLAYING';
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.crossTargetId = null;
+      sim.autoSwitchCheckTimer = 0;
+      sim.ball.owner = starterForward;
+      sim.ball.x = starterForward.x + 0.9;
+      sim.ball.y = 0.45;
+      sim.ball.z = starterForward.z;
+      sim.ball.vx = 0;
+      sim.ball.vy = 0;
+      sim.ball.vz = 0;
+      sim.ball.curveZ = 0;
+      sim.ball.pickupCooldown = 0.25;
+      sim.vsaTurnIdleTimer = 0;
+      setPhasePrompt(null);
+      setHasPossession(true);
+    };
+
+    if (modeRef.current === 'vs_attack') {
+      setupVSAChance();
+    } else {
+      setupKickoff(true, false);
+    }
+
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    // Resize listener
+    const onResize = () => {
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', onResize);
+
+    // Keyboard listeners for desktop convenience
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (k === 'w' || k === 'arrowup') sim.keys.up = true;
+      if (k === 's' || k === 'arrowdown') sim.keys.down = true;
+      if (k === 'a' || k === 'arrowleft') sim.keys.left = true;
+      if (k === 'd' || k === 'arrowright') sim.keys.right = true;
+      if (k === 'shift' || k === 'l') sim.sprintHeld = true;
+      if (k === '1' && !e.repeat) triggerSkillMove('rainbow');
+      if (k === '2' && !e.repeat) triggerSkillMove('elastico');
+      if (k === '3' && !e.repeat) triggerSkillMove('roulette');
+      if (k === 'j' && !e.repeat && !sim.passCharge.active) startPassCharge(false, false);
+      if (k === 'k' && !e.repeat && !sim.passCharge.active) startPassCharge(true, false);
+      if ((k === 'c' || k === 'q') && !e.repeat && !sim.passCharge.active) {
+        startPassCharge(false, true);
+      }
+      if (k === 'e' && !e.repeat) handleSwitchDefender();
+      if (k === ' ' && !e.repeat && !sim.shootTouch.active) {
+        sim.shootTouch = {
+          active: true,
+          pointerId: null,
+          startX: 0,
+          startY: 0,
+          charge: 0.3,
+          modifier: 'normal',
+        };
+        setShotModAim('normal');
+        setShootCharge(0.3);
+      }
+      if (k === 'z' && !e.repeat && !sim.shootTouch.active) {
+        sim.shootTouch = {
+          active: true,
+          pointerId: null,
+          startX: 0,
+          startY: 0,
+          charge: 0.48,
+          modifier: 'finesse',
+        };
+        setShotModAim('finesse');
+        setShootCharge(0.48);
+      }
+      if (k === 'v' && !e.repeat && !sim.shootTouch.active) {
+        sim.shootTouch = {
+          active: true,
+          pointerId: null,
+          startX: 0,
+          startY: 0,
+          charge: 0.45,
+          modifier: 'chip',
+        };
+        setShotModAim('chip');
+        setShootCharge(0.45);
+      }
+      if (k === 'x' && !e.repeat) {
+        if (sim.matchPhase === 'GOAL_KICK_WAIT') {
+          sim.shootTouch.charge = 0.85;
+          releaseShoot('power');
+        } else {
+          startPowerShotWindup(0.88);
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (k === 'w' || k === 'arrowup') sim.keys.up = false;
+      if (k === 's' || k === 'arrowdown') sim.keys.down = false;
+      if (k === 'a' || k === 'arrowleft') sim.keys.left = false;
+      if (k === 'd' || k === 'arrowright') sim.keys.right = false;
+      if (k === 'shift' || k === 'l') sim.sprintHeld = false;
+      if (k === 'j' && sim.passCharge.active && !sim.passCharge.isThrough && !sim.passCharge.isCross) {
+        releasePass();
+      }
+      if (k === 'k' && sim.passCharge.active && sim.passCharge.isThrough) {
+        releasePass();
+      }
+      if ((k === 'c' || k === 'q') && sim.passCharge.active && sim.passCharge.isCross) {
+        releasePass();
+      }
+      if (k === ' ' && sim.shootTouch.active) {
+        releaseShoot(sim.shootTouch.modifier);
+      }
+      if (k === 'z' && sim.shootTouch.active && sim.shootTouch.modifier === 'finesse') {
+        releaseShoot('finesse');
+      }
+      if (k === 'v' && sim.shootTouch.active && sim.shootTouch.modifier === 'chip') {
+        releaseShoot('chip');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    const pitchHalfLength = PITCH_LENGTH / 2 - 1.2; // 50.8
+
+    const isAttackingAdvantageActive = (): boolean => {
+      if (sim.goalResetTimer > 0) return true;
+
+      if (sim.ball.owner) {
+        // Possession inside attacking final third (User attacks +X, Opponent attacks -X)
+        const inAttackingFinalThird = sim.ball.owner.isUser
+          ? sim.ball.x > pitchHalfLength * 0.6
+          : sim.ball.x < -pitchHalfLength * 0.6;
+        if (inAttackingFinalThird) return true;
+
+        // If defending team cleared past midfield, attack is definitely over
+        if (Math.abs(sim.ball.x) < pitchHalfLength * 0.45) return false;
+
+        // GK claimed/saved the ball: allow brief 0.35s save flash before whistle
+        if (sim.ball.owner.role === 'GK') {
+          return sim.stoppage.defendingHoldTimer < 0.35;
+        }
+        // Defending outfield player won the ball in own third: allow up to 0.65s to clear past midfield
+        return sim.stoppage.defendingHoldTimer < 0.65;
+      }
+
+      // Free ball: keep playing while shot, cross, or corner is in flight toward goal
+      if (sim.setPiece.active && sim.setPiece.type === 'CORNER') return true;
+      if (sim.crossTargetId !== null) return true;
+      if (sim.ball.vy > 0.25 && Math.abs(sim.ball.x) > pitchHalfLength * 0.25) return true;
+      if (
+        (sim.ball.vx > 8 && sim.ball.x > 0) ||
+        (sim.ball.vx < -8 && sim.ball.x < 0)
+      ) {
+        return true;
+      }
+      if (Math.abs(sim.ball.x) > pitchHalfLength * 0.6) return true;
+      return false;
+    };
+
+    const buildHostNetState = (seq: number): NetMatchState => {
+      const b = sim.ball;
+      return {
+        ball: {
+          x: round1(b.x),
+          y: round1(b.y),
+          z: round1(b.z),
+          vx: round1(b.vx),
+          vy: round1(b.vy),
+          vz: round1(b.vz),
+          ownerId: b.owner?.id ?? null,
+          powerTrail: sim.powerTrailTimer > 0,
+        },
+        homePlayers: sim.userTeam.map((p) => ({
+          x: round1(p.x),
+          z: round1(p.z),
+          vx: round1(p.vx),
+          vz: round1(p.vz),
+          f: round1(p.facing),
+          st: Math.round(p.stamina),
+          sk: p.skillMoveType === 'rainbow' ? 1 : p.skillMoveType === 'elastico' ? 2 : p.skillMoveType === 'roulette' ? 3 : 0,
+        })),
+        awayPlayers: sim.oppTeam.map((p) => ({
+          x: round1(p.x),
+          z: round1(p.z),
+          vx: round1(p.vx),
+          vz: round1(p.vz),
+          f: round1(p.facing),
+          st: Math.round(p.stamina),
+          sk: p.skillMoveType === 'rainbow' ? 1 : p.skillMoveType === 'elastico' ? 2 : p.skillMoveType === 'roulette' ? 3 : 0,
+        })),
+        score: { home: scoreRef.current.user, away: scoreRef.current.opp },
+        clock: matchTimeRef.current,
+        matchPhase: endedRef.current ? 'ENDED' : sim.matchPhase,
+        ctrlHomeIdx: sim.controlledIndex,
+        ctrlAwayIdx: sim.awayControlledIndex,
+        stoppage: hudSyncRef.current.stoppage,
+        goalBanner: hudSyncRef.current.goalBanner,
+        banner: hudSyncRef.current.banner,
+        phaseTitle: hudSyncRef.current.phaseTitle,
+        phaseSubtitle: hudSyncRef.current.phaseSubtitle,
+        seq,
+      };
+    };
+
+    const finishHalfOrMatch = (half: 1 | 2) => {
+      playWhistleSound();
+      sim.stoppage.active = false;
+      sim.stoppage.inAdvantage = false;
+      sim.stoppage.defendingHoldTimer = 0;
+      hudSyncRef.current.stoppage = null;
+      setStoppageHud(null);
+
+      if (half === 1) {
+        sim.halftimeTriggered = true;
+        sim.halfStoppageEvents = 0;
+        matchTimeRef.current = 45;
+        setMatchTime(45);
+        sim.ball.owner = null;
+        sim.ball.vx = 0;
+        sim.ball.vy = 0;
+        sim.ball.vz = 0;
+        sim.shootTouch.active = false;
+        sim.passCharge.active = false;
+        sim.powerShotWindup.active = false;
+        sim.awayPowerShotWindup.active = false;
+        sim.sprintHeld = false;
+        sim.pressHeld = false;
+        sim.joystick.active = false;
+        setShootCharge(0);
+        setShotModAim('normal');
+        setPassChargeHud({ mode: null, charge: 0 });
+        setJoystickVisual({ active: false, dx: 0, dy: 0 });
+
+        if (isOnlineHost) {
+          // Keep online H2H synced smoothly across halftime without asymmetric local pause
+          sim.userTeam.forEach((p) => {
+            p.stamina = Math.min(100, p.stamina + 10);
+          });
+          sim.oppTeam.forEach((p) => {
+            p.stamina = Math.min(100, p.stamina + 10);
+          });
+          setupKickoff(false, true);
+          hudSyncRef.current.phaseTitle = '2ND HALF KICKOFF';
+          hudSyncRef.current.phaseSubtitle = `${onlineRef.current?.opponentUsername || 'Opponent'} kickoff`;
+          setPhasePrompt({
+            title: '2ND HALF KICKOFF',
+            subtitle: `${onlineRef.current?.opponentUsername || 'Opponent'} kickoff`,
+          });
+          return;
+        }
+
+        sim.matchPhase = 'HALFTIME';
+        pausedRef.current = true;
+        setPhasePrompt(null);
+        setChanceBanner(null);
+
+        setHalftimePitch(
+          sim.userTeam.map((p) => ({
+            simId: p.id,
+            slotLabel: p.positionLabel,
+            role: p.role,
+            name: p.name,
+            position: p.positionLabel,
+            ovr: p.ovr,
+            pace: p.pace,
+            shooting: p.shooting,
+            passing: p.passing,
+            stamina: Math.round(p.stamina),
+            subbedIn: Boolean(p.isSubbedIn),
+          }))
+        );
+        setHalftimeBench(resolveBench());
+        setSubsRemaining(3);
+        setSelectedPitchIdx(null);
+        setSelectedBenchIdx(null);
+        setMatchState('halftime');
+      } else {
+        matchTimeRef.current = 90;
+        setMatchTime(90);
+        endedRef.current = true;
+        const finalU = scoreRef.current.user;
+        const finalO = scoreRef.current.opp;
+        const won = finalU > finalO;
+        setMatchResult({ userScore: finalU, oppScore: finalO, won });
+        setMatchState('ended');
+        if (isOnlineHost && onlineRef.current) {
+          const rid = onlineRef.current.roomId;
+          void publishHostState(rid, buildHostNetState(999999));
+          window.setTimeout(() => {
+            void wipeMatchRoom(rid);
+          }, 1200);
+        }
+        callbacksRef.current.onFinishMatch(finalU, finalO, won);
+      }
+    };
+
+    // Match Clock Interval (freezes during KICKOFF_WAIT / GOAL_KICK_WAIT / HALFTIME; Guest follows Host clock)
+    const clockInterval = window.setInterval(() => {
+      if (isOnlineGuest || pausedRef.current || endedRef.current) return;
+      if (modeRef.current === 'vs_attack') {
+        const nextTime = matchTimeRef.current - 1;
+        if (nextTime <= 0) {
+          matchTimeRef.current = 0;
+          setMatchTime(0);
+          endedRef.current = true;
+          const finalU = scoreRef.current.user;
+          const finalO = scoreRef.current.opp;
+          const won = finalU > finalO;
+          setMatchResult({ userScore: finalU, oppScore: finalO, won });
+          setMatchState('ended');
+          callbacksRef.current.onFinishMatch(finalU, finalO, won);
+          return;
+        }
+        // AI opponent live score simulation in VSA
+        if (Math.random() < 0.11) {
+          scoreRef.current.opp += 1;
+          setScore({ ...scoreRef.current });
+        }
+        matchTimeRef.current = nextTime;
+        setMatchTime(nextTime);
+      } else {
+        if (sim.matchPhase !== 'PLAYING' || sim.goalResetTimer > 0) return;
+
+        // Stoppage Time (Added Time) & Attacking Play Advantage ticks
+        if (sim.stoppage.active) {
+          sim.stoppage.extraElapsed += 1;
+          if (sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes) {
+            if (isAttackingAdvantageActive()) {
+              sim.stoppage.inAdvantage = true;
+              const nextStop = {
+                active: true,
+                baseMinute: sim.stoppage.baseMinute,
+                addedMinutes: sim.stoppage.addedMinutes,
+                extraMinute: sim.stoppage.extraElapsed,
+                inAdvantage: true,
+              };
+              hudSyncRef.current.stoppage = nextStop;
+              setStoppageHud(nextStop);
+            } else {
+              finishHalfOrMatch(sim.stoppage.half);
+            }
+          } else {
+            const nextStop = {
+              active: true,
+              baseMinute: sim.stoppage.baseMinute,
+              addedMinutes: sim.stoppage.addedMinutes,
+              extraMinute: sim.stoppage.extraElapsed,
+              inAdvantage: false,
+            };
+            hudSyncRef.current.stoppage = nextStop;
+            setStoppageHud(nextStop);
+          }
+          return;
+        }
+
+        const nextTime = matchTimeRef.current + 1;
+        if (nextTime === 45 && !sim.halftimeTriggered) {
+          matchTimeRef.current = 45;
+          setMatchTime(45);
+          const addedMinutes = THREE.MathUtils.clamp(
+            2 + Math.floor(sim.halfStoppageEvents / 3),
+            2,
+            4
+          );
+          sim.stoppage = {
+            active: true,
+            half: 1,
+            baseMinute: 45,
+            addedMinutes,
+            extraElapsed: 0,
+            inAdvantage: false,
+            defendingHoldTimer: 0,
+          };
+          const nextStop = {
+            active: true,
+            baseMinute: 45 as const,
+            addedMinutes,
+            extraMinute: 0,
+            inAdvantage: false,
+          };
+          hudSyncRef.current.stoppage = nextStop;
+          setStoppageHud(nextStop);
+          return;
+        }
+        if (nextTime >= 90) {
+          matchTimeRef.current = 90;
+          setMatchTime(90);
+          const addedMinutes = THREE.MathUtils.clamp(
+            2 + Math.floor(sim.halfStoppageEvents / 3),
+            2,
+            4
+          );
+          sim.stoppage = {
+            active: true,
+            half: 2,
+            baseMinute: 90,
+            addedMinutes,
+            extraElapsed: 0,
+            inAdvantage: false,
+            defendingHoldTimer: 0,
+          };
+          const nextStop = {
+            active: true,
+            baseMinute: 90 as const,
+            addedMinutes,
+            extraMinute: 0,
+            inAdvantage: false,
+          };
+          hudSyncRef.current.stoppage = nextStop;
+          setStoppageHud(nextStop);
+          return;
+        }
+        matchTimeRef.current = nextTime;
+        setMatchTime(nextTime);
+      }
+    }, 1000);
+
+    // Helpers inside simulation loop
+    const clock = new THREE.Clock();
+    let frameId = 0;
+    let disposed = false;
+
+    const triggerGoal = (isUserGoal: boolean) => {
+      if (sim.goalResetTimer > 0) return;
+      if (isUserGoal) {
+        scoreRef.current.user += 1;
+      } else {
+        scoreRef.current.opp += 1;
+      }
+      setScore({ ...scoreRef.current });
+      sim.goalConcedingUser = !isUserGoal; // Team that conceded kicks off next in H2H
+      hudSyncRef.current.goalBanner = { scorer: sim.ball.lastTouchName, isHome: isUserGoal };
+
+      if (modeRef.current === 'vs_attack') {
+        // Instant turn reset in VSA
+        setGoalBanner({ scorer: sim.ball.lastTouchName, isUser: isUserGoal });
+        sim.goalResetTimer = 0.65;
+      } else {
+        sim.halfStoppageEvents += 1;
+        setGoalBanner({ scorer: sim.ball.lastTouchName, isUser: isUserGoal });
+        sim.goalResetTimer = 1.8;
+      }
+    };
+
+    const triggerSetPiece = (
+      type: 'THROW-IN' | 'GOAL KICK' | 'CORNER',
+      isUserTeam: boolean,
+      spotX: number,
+      spotZ: number
+    ) => {
+      if (sim.setPiece.active || sim.goalResetTimer > 0) return;
+      if (modeRef.current !== 'vs_attack') {
+        sim.halfStoppageEvents += 1;
+      }
+
+      sim.ball.owner = null;
+      sim.ball.x = spotX;
+      sim.ball.y = 0.45;
+      sim.ball.z = spotZ;
+      sim.ball.vx = 0;
+      sim.ball.vy = 0;
+      sim.ball.vz = 0;
+      sim.ball.curveZ = 0;
+      sim.ball.pickupCooldown = 0.15;
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+
+      const awardingTeam = isUserTeam ? sim.userTeam : sim.oppTeam;
+      const defendingTeam = isUserTeam ? sim.oppTeam : sim.userTeam;
+
+      let taker: SimPlayer;
+      if (type === 'GOAL KICK') {
+        taker = awardingTeam.find((p) => p.role === 'GK') || awardingTeam[0];
+      } else {
+        const idx = findClosestIndex(awardingTeam, spotX, spotZ, -1, true);
+        taker = awardingTeam[idx] || awardingTeam[1];
+      }
+
+      // Snap taker behind the spot facing inward toward play
+      const inwardX = isUserTeam ? (type === 'CORNER' ? -1 : 1) : type === 'CORNER' ? 1 : -1;
+      const inwardZ = spotZ > 0.5 ? -0.6 : spotZ < -0.5 ? 0.6 : 0;
+      const inMag = Math.max(0.01, Math.hypot(inwardX, inwardZ));
+      taker.x = THREE.MathUtils.clamp(
+        spotX - (inwardX / inMag) * 0.9,
+        -PITCH_LENGTH / 2 - 0.5,
+        PITCH_LENGTH / 2 + 0.5
+      );
+      taker.z = THREE.MathUtils.clamp(
+        spotZ - (inwardZ / inMag) * 0.9,
+        -PITCH_WIDTH / 2 - 0.5,
+        PITCH_WIDTH / 2 + 0.5
+      );
+      taker.vx = 0;
+      taker.vz = 0;
+      taker.facing = Math.atan2(inwardX, inwardZ);
+
+      // Zero velocities and push opponents back at least 11 units from set-piece spot
+      [...sim.userTeam, ...sim.oppTeam].forEach((p) => {
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.pickupCooldown = 0;
+      });
+      defendingTeam.forEach((opp) => {
+        if (opp.role === 'GK') return;
+        const dx = opp.x - spotX;
+        const dz = opp.z - spotZ;
+        const d = Math.hypot(dx, dz);
+        if (d < 11) {
+          const pushX = d > 0.1 ? dx / d : isUserTeam ? 1 : -1;
+          const pushZ = d > 0.1 ? dz / d : 0;
+          opp.x = THREE.MathUtils.clamp(spotX + pushX * 11.5, -PITCH_LENGTH / 2 + 2, PITCH_LENGTH / 2 - 2);
+          opp.z = THREE.MathUtils.clamp(spotZ + pushZ * 11.5, -PITCH_WIDTH / 2 + 2, PITCH_WIDTH / 2 - 2);
+        }
+      });
+
+      if (isUserTeam && taker.role !== 'GK') {
+        syncActivePlayer(taker);
+      }
+      setHasPossession(isUserTeam);
+      setChanceBanner(type);
+
+      sim.setPiece = {
+        active: true,
+        type,
+        isUserTeam,
+        spotX,
+        spotZ,
+        timer: 0.8,
+        taker,
+      };
+    };
+
+    const resumeSetPiece = () => {
+      const sp = sim.setPiece;
+      if (!sp.active) return;
+      sp.active = false;
+      setChanceBanner(null);
+
+      const taker = sp.taker;
+      if (!taker) return;
+
+      // User outfield taker keeps ball to dribble/pass immediately
+      if (sp.isUserTeam && taker.role !== 'GK' && !sim.passCharge.active && !sim.shootTouch.active) {
+        sim.ball.owner = taker;
+        sim.ball.pickupCooldown = 0.08;
+        sim.ball.lastTouchIsUser = true;
+        sim.ball.lastTouchName = taker.name;
+        syncActivePlayer(taker);
+        setHasPossession(true);
+        return;
+      }
+
+      // User pressed Pass or Shoot early to trigger set-piece: attach ball so release handler fires cleanly
+      if (sp.isUserTeam && taker.role !== 'GK' && (sim.passCharge.active || sim.shootTouch.active)) {
+        sim.ball.owner = taker;
+        sim.ball.pickupCooldown = 0.08;
+        sim.ball.lastTouchIsUser = true;
+        sim.ball.lastTouchName = taker.name;
+        syncActivePlayer(taker);
+        setHasPossession(true);
+        return;
+      }
+
+      // Goal Kick or AI Throw-In/Corner: pass cleanly into open play to a teammate
+      const team = sp.isUserTeam ? sim.userTeam : sim.oppTeam;
+      const target =
+        sp.type === 'CORNER'
+          ? team.find((m) => m !== taker && m.role === 'FWD') ||
+            team.find((m) => m !== taker && m.role !== 'GK') ||
+            taker
+          : team.find((m) => m !== taker && m.role === 'MID') ||
+            team.find((m) => m !== taker && m.role !== 'GK') ||
+            taker;
+
+      const destX =
+        sp.type === 'CORNER'
+          ? (sp.isUserTeam ? 40 : -40)
+          : target.x;
+      const destZ = sp.type === 'CORNER' ? (Math.random() - 0.5) * 8 : target.z;
+      const dx = destX - sim.ball.x;
+      const dz = destZ - sim.ball.z;
+      const dist = Math.max(1, Math.hypot(dx, dz));
+      const speed = sp.type === 'GOAL KICK' ? 32 : sp.type === 'CORNER' ? 28 : 26;
+
+      sim.ball.owner = null;
+      sim.ball.pickupCooldown = 0.08;
+      taker.pickupCooldown = 0.25;
+      sim.ball.vx = (dx / dist) * speed;
+      sim.ball.vz = (dz / dist) * speed;
+      sim.ball.vy = sp.type === 'THROW-IN' ? 2.8 : 4.6;
+      sim.ball.curveZ = 0;
+      sim.ball.lastTouchIsUser = sp.isUserTeam;
+      sim.ball.lastTouchName = taker.name;
+      taker.rig.kickTimer = 0.25;
+
+      if (sp.isUserTeam && target.role !== 'GK') {
+        target.switchMomentumTimer = 0.2;
+        syncActivePlayer(target);
+        sim.passTargetLockTimer = 1.4;
+        sim.lockedReceiverId = target.id;
+      }
+      setHasPossession(sp.isUserTeam);
+    };
+
+    let powerZoomBlend = 0;
+
+    const updateBroadcastCamera = (dt: number, activePlayer?: SimPlayer) => {
+      const alpha = 1 - Math.exp(-6 * dt);
+      const zoomTarget = sim.powerShotWindup.active ? 1 : 0;
+      powerZoomBlend +=
+        (zoomTarget - powerZoomBlend) * Math.min(1, dt * (zoomTarget > powerZoomBlend ? 12 : 7));
+
+      const windupShooter =
+        sim.powerShotWindup.active && sim.powerShotWindup.shooterId
+          ? sim.userTeam.find((p) => p.id === sim.powerShotWindup.shooterId) || activePlayer
+          : activePlayer;
+
+      // Blend ball (78%) and active controlled player (22%, clamped near ball so ball stays framed)
+      const playerOffsetX = activePlayer
+        ? THREE.MathUtils.clamp(activePlayer.x - sim.ball.x, -12, 12)
+        : 0;
+      const playerOffsetZ = activePlayer
+        ? THREE.MathUtils.clamp(activePlayer.z - sim.ball.z, -8, 8)
+        : 0;
+      const baseFocusX = sim.ball.x + playerOffsetX * 0.22;
+      const baseFocusZ = sim.ball.z + playerOffsetZ * 0.22;
+
+      // Slight look-ahead offset toward the ball's velocity
+      const lookAheadX = THREE.MathUtils.clamp(sim.ball.vx * 0.16, -6.5, 6.5);
+      const lookAheadZ = THREE.MathUtils.clamp(sim.ball.vz * 0.12, -3.5, 3.5);
+      const focusX = baseFocusX + lookAheadX;
+      const focusZ = baseFocusZ + lookAheadZ;
+
+      // Clamped stadium-safe bounds so camera never clips stands or floodlight perimeter
+      const baseCamX = THREE.MathUtils.clamp(focusX * 0.78, -36, 36);
+      const baseCamZ = THREE.MathUtils.clamp(focusZ * 0.48 + 34, 20, 46);
+      const baseCamY = 25.5;
+
+      const zoomCamX = windupShooter
+        ? THREE.MathUtils.clamp(windupShooter.x * 0.88 - 2.5, -40, 40)
+        : baseCamX;
+      const zoomCamZ = windupShooter
+        ? THREE.MathUtils.clamp(windupShooter.z * 0.55 + 19, 12, 34)
+        : baseCamZ;
+      const zoomCamY = 14.5;
+
+      const desiredCamX = THREE.MathUtils.lerp(baseCamX, zoomCamX, powerZoomBlend);
+      const desiredCamY = THREE.MathUtils.lerp(baseCamY, zoomCamY, powerZoomBlend);
+      const desiredCamZ = THREE.MathUtils.lerp(baseCamZ, zoomCamZ, powerZoomBlend);
+
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, desiredCamX, alpha);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, desiredCamY, alpha);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, desiredCamZ, alpha);
+
+      const targetFov = THREE.MathUtils.lerp(46, 35, powerZoomBlend);
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
+
+      const baseLookX = THREE.MathUtils.clamp(focusX * 0.88, -42, 42);
+      const baseLookZ = THREE.MathUtils.clamp(focusZ * 0.62, -20, 20);
+      const zoomLookX = windupShooter ? windupShooter.x + 2.5 : baseLookX;
+      const zoomLookZ = windupShooter ? windupShooter.z : baseLookZ;
+      const desiredLookX = THREE.MathUtils.lerp(baseLookX, zoomLookX, powerZoomBlend);
+      const desiredLookZ = THREE.MathUtils.lerp(baseLookZ, zoomLookZ, powerZoomBlend);
+      _camTarget.x = THREE.MathUtils.lerp(_camTarget.x, desiredLookX, alpha);
+      _camTarget.y = THREE.MathUtils.lerp(0.8, 1.1, powerZoomBlend);
+      _camTarget.z = THREE.MathUtils.lerp(_camTarget.z, desiredLookZ, alpha);
+      camera.lookAt(_camTarget);
+
+      // Update live camera-relative XZ basis for screen-space joystick/WASD aiming & movement
+      camera.getWorldDirection(_camForward);
+      _camForward.y = 0;
+      if (_camForward.lengthSq() > 1e-6) {
+        _camForward.normalize();
+        cameraBasisRef.current.fwdX = _camForward.x;
+        cameraBasisRef.current.fwdZ = _camForward.z;
+        cameraBasisRef.current.rightX = -_camForward.z;
+        cameraBasisRef.current.rightZ = _camForward.x;
+      }
+    };
+
+    const updateGoalKickCamera = (dt: number) => {
+      const alpha = 1 - Math.exp(-6 * dt);
+      const gkState = sim.goalKickState;
+      const aimX = Math.sin(gkState.aimAngle);
+      const aimZ = Math.cos(gkState.aimAngle);
+
+      const desiredCamX = gkState.spotX - 11.5;
+      const desiredCamY = 6.2;
+      const desiredCamZ = THREE.MathUtils.clamp(gkState.spotZ * 0.92 - aimZ * 3.5, -24, 24);
+
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, desiredCamX, alpha);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, desiredCamY, alpha);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, desiredCamZ, alpha);
+
+      const desiredLookX = gkState.spotX + aimX * 28;
+      const desiredLookZ = THREE.MathUtils.clamp(gkState.spotZ + aimZ * 28, -28, 28);
+      _camTarget.x = THREE.MathUtils.lerp(_camTarget.x, desiredLookX, alpha);
+      _camTarget.y = 1.4;
+      _camTarget.z = THREE.MathUtils.lerp(_camTarget.z, desiredLookZ, alpha);
+      camera.lookAt(_camTarget);
+
+      camera.getWorldDirection(_camForward);
+      _camForward.y = 0;
+      if (_camForward.lengthSq() > 1e-6) {
+        _camForward.normalize();
+        cameraBasisRef.current.fwdX = _camForward.x;
+        cameraBasisRef.current.fwdZ = _camForward.z;
+        cameraBasisRef.current.rightX = -_camForward.z;
+        cameraBasisRef.current.rightZ = _camForward.x;
+      }
+    };
+
+    let lastCooldownHud = 0;
+    const stepChargeIndicators = (dt: number) => {
+      if (sim.skillCooldown > 0) {
+        sim.skillCooldown = Math.max(0, sim.skillCooldown - dt);
+        const rounded = Math.ceil(sim.skillCooldown * 10) / 10;
+        if (rounded !== lastCooldownHud) {
+          lastCooldownHud = rounded;
+          setSkillCooldownHud(rounded);
+        }
+      } else if (lastCooldownHud !== 0) {
+        lastCooldownHud = 0;
+        setSkillCooldownHud(0);
+      }
+
+      if (sim.shootTouch.active) {
+        sim.shootTouch.charge = Math.min(1, sim.shootTouch.charge + dt * (0.7 / 0.6));
+        setShootCharge(sim.shootTouch.charge);
+      }
+      if (sim.passCharge.active) {
+        sim.passCharge.charge = Math.min(1, sim.passCharge.charge + dt * (0.7 / 0.6));
+        setPassChargeHud({
+          mode: sim.passCharge.isThrough
+            ? 'through'
+            : sim.passCharge.isCross
+              ? 'cross'
+              : 'pass',
+          charge: sim.passCharge.charge,
+        });
+      }
+    };
+
+    const stepGuestClient = (rawDt: number) => {
+      if (pausedRef.current || endedRef.current) return;
+      const dt = Math.min(rawDt, 0.05);
+      stepChargeIndicators(dt);
+
+      const dir = getScreenDirectionalInput();
+      const nowMs = performance.now();
+      const gSend = guestSendStateRef.current;
+      const curMx = dir.hasInput ? round1(dir.x) : 0;
+      const curMz = dir.hasInput ? round1(dir.z) : 0;
+      if (
+        curMx !== gSend.lastMoveX ||
+        curMz !== gSend.lastMoveZ ||
+        sim.sprintHeld !== gSend.lastSprint ||
+        sim.pressHeld !== gSend.lastPress ||
+        (dir.hasInput && nowMs - gSend.lastSentAt > 65)
+      ) {
+        gSend.lastMoveX = curMx;
+        gSend.lastMoveZ = curMz;
+        gSend.lastSprint = sim.sprintHeld;
+        gSend.lastPress = sim.pressHeld;
+        gSend.lastSentAt = nowMs;
+        if (onlineRef.current) {
+          void sendGuestInput(onlineRef.current.roomId, {
+            moveX: curMx,
+            moveZ: curMz,
+            sprint: sim.sprintHeld,
+            press: sim.pressHeld,
+            action: 'none',
+            actionSeq: gSend.actionSeq,
+            charge: 0.4,
+            shotType: 'normal',
+            skill: 'none',
+            skillSeq: gSend.skillSeq,
+            ts: Date.now(),
+          });
+        }
+      }
+
+      const target = netStateTargetRef.current;
+      const ctrlIdx = target ? THREE.MathUtils.clamp(target.ctrlAwayIdx, 0, sim.oppTeam.length - 1) : sim.awayControlledIndex;
+      sim.awayControlledIndex = ctrlIdx;
+      const ctrlGuest = sim.oppTeam[ctrlIdx];
+      if (ctrlGuest && activePlayerIdRef.current !== ctrlGuest.id) {
+        activePlayerIdRef.current = ctrlGuest.id;
+        setActivePlayerId(ctrlGuest.id);
+      }
+
+      const blend = 1 - Math.exp(-16 * dt);
+      const localCtrlBlend = 1 - Math.exp(-8 * dt);
+
+      if (target) {
+        // Interpolate Home players (11)
+        sim.userTeam.forEach((p, i) => {
+          const tp = target.homePlayers[i];
+          if (!tp) return;
+          if (Math.hypot(tp.x - p.x, tp.z - p.z) > 8) {
+            p.x = tp.x;
+            p.z = tp.z;
+          } else {
+            p.x = THREE.MathUtils.lerp(p.x, tp.x, blend);
+            p.z = THREE.MathUtils.lerp(p.z, tp.z, blend);
+          }
+          p.vx = tp.vx;
+          p.vz = tp.vz;
+          p.facing = tp.f;
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, Math.hypot(tp.vx, tp.vz), p.facing, dt, false, tp.sk === 3);
+        });
+
+        // Guest controlled player: immediate local joystick prediction + smooth lerp reconciliation
+        sim.oppTeam.forEach((p, i) => {
+          const tp = target.awayPlayers[i];
+          if (!tp) return;
+          if (i === ctrlIdx) {
+            if (Math.hypot(tp.x - p.x, tp.z - p.z) > 6) {
+              p.x = tp.x;
+              p.z = tp.z;
+            } else {
+              if (dir.hasInput && target.matchPhase === 'PLAYING') {
+                const ovrScale = 0.9 + (p.ovr - 115) * 0.02;
+                const paceScale = 0.92 + ((p.pace ?? 90) - 90) * 0.006;
+                const stam = 0.78 + 0.22 * ((tp.st ?? 100) / 100);
+                const spd = (sim.sprintHeld ? 1.38 : 1) * 11.2 * ovrScale * paceScale * stam;
+                p.vx = dir.x * spd;
+                p.vz = dir.z * spd;
+                p.x = THREE.MathUtils.clamp(p.x + p.vx * dt, -PITCH_LENGTH / 2 - 1, PITCH_LENGTH / 2 + 1);
+                p.z = THREE.MathUtils.clamp(p.z + p.vz * dt, -PITCH_WIDTH / 2 - 1, PITCH_WIDTH / 2 + 1);
+                p.facing = Math.atan2(dir.x, dir.z);
+              } else {
+                p.vx = tp.vx;
+                p.vz = tp.vz;
+                p.facing = tp.f;
+              }
+              p.x = THREE.MathUtils.lerp(p.x, tp.x, localCtrlBlend);
+              p.z = THREE.MathUtils.lerp(p.z, tp.z, localCtrlBlend);
+            }
+          } else {
+            if (Math.hypot(tp.x - p.x, tp.z - p.z) > 8) {
+              p.x = tp.x;
+              p.z = tp.z;
+            } else {
+              p.x = THREE.MathUtils.lerp(p.x, tp.x, blend);
+              p.z = THREE.MathUtils.lerp(p.z, tp.z, blend);
+            }
+            p.vx = tp.vx;
+            p.vz = tp.vz;
+            p.facing = tp.f;
+          }
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, Math.hypot(p.vx, p.vz), p.facing, dt, i === ctrlIdx, tp.sk === 3);
+        });
+
+        // Smooth ball interpolation
+        const tb = target.ball;
+        if (Math.hypot(tb.x - sim.ball.x, tb.z - sim.ball.z) > 8) {
+          sim.ball.x = tb.x;
+          sim.ball.y = tb.y;
+          sim.ball.z = tb.z;
+        } else {
+          sim.ball.x = THREE.MathUtils.lerp(sim.ball.x, tb.x, blend);
+          sim.ball.y = THREE.MathUtils.lerp(sim.ball.y, tb.y, blend);
+          sim.ball.z = THREE.MathUtils.lerp(sim.ball.z, tb.z, blend);
+        }
+        sim.ball.vx = tb.vx;
+        sim.ball.vy = tb.vy;
+        sim.ball.vz = tb.vz;
+        ballMesh.position.set(sim.ball.x, Math.max(0, sim.ball.y - 0.45), sim.ball.z);
+        const ballSphere = ballMesh.children[0];
+        if (ballSphere) {
+          ballSphere.rotation.z -= sim.ball.vx * dt * 0.8;
+          ballSphere.rotation.x += sim.ball.vz * dt * 0.8;
+        }
+        powerAuraMesh.visible = Boolean(tb.powerTrail);
+        if (tb.powerTrail) {
+          powerAuraMesh.position.set(sim.ball.x, sim.ball.y, sim.ball.z);
+          auraMat.opacity = 0.55;
+        }
+      }
+
+      if (ctrlGuest) {
+        const aim = getAimVector(ctrlGuest);
+        aimArrow.update(true, ctrlGuest.x, ctrlGuest.z, aim.angle, 0.35, sim.shootTouch.active ? 'shoot' : sim.passCharge.active ? (sim.passCharge.isThrough ? 'through' : 'pass') : 'idle');
+        targetRing.update(false, 0, 0, false, dt);
+      }
+      updateBroadcastCamera(dt, ctrlGuest);
+    };
+
+    const stepSimulation = (rawDt: number) => {
+      if (isOnlineGuest) {
+        stepGuestClient(rawDt);
+        return;
+      }
+      if (pausedRef.current || endedRef.current) return;
+      const dt = Math.min(rawDt, 0.05);
+
+      // Halftime pause while Team Management overlay is open
+      if (sim.matchPhase === 'HALFTIME') {
+        return;
+      }
+
+      // Active Out-of-Bounds Set-Piece Reset Window (~0.8s or early user pass/shoot input)
+      if (sim.setPiece.active) {
+        sim.setPiece.timer -= dt;
+        const sp = sim.setPiece;
+        sim.ball.x = sp.spotX;
+        sim.ball.y = 0.45;
+        sim.ball.z = sp.spotZ;
+        ballMesh.position.set(sim.ball.x, 0, sim.ball.z);
+
+        const allSpPlayers = [...sim.userTeam, ...sim.oppTeam];
+        allSpPlayers.forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, p.id === activePlayerIdRef.current, false);
+        });
+
+        const userTriggeredEarly = sp.isUserTeam && (sim.passCharge.active || sim.shootTouch.active);
+        if (sp.timer <= 0 || userTriggeredEarly) {
+          resumeSetPiece();
+        }
+
+        const spControlled =
+          sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+          sim.userTeam[sim.controlledIndex];
+        updateBroadcastCamera(dt, spControlled);
+        return;
+      }
+
+      if (sim.goalResetTimer > 0) {
+        sim.goalResetTimer -= dt;
+        // Let ball slow inside net during celebration
+        sim.ball.x += sim.ball.vx * dt * 0.35;
+        sim.ball.y = Math.max(0.45, sim.ball.y - dt * 2);
+        sim.ball.z += sim.ball.vz * dt * 0.35;
+        ballMesh.position.set(sim.ball.x, sim.ball.y - 0.45, sim.ball.z);
+        if (sim.goalResetTimer <= 0) {
+          hudSyncRef.current.goalBanner = null;
+          setGoalBanner(null);
+          if (modeRef.current === 'vs_attack') {
+            setupVSAChance();
+          } else if (
+            sim.stoppage.active &&
+            sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
+          ) {
+            finishHalfOrMatch(sim.stoppage.half);
+          } else {
+            setupKickoff(sim.goalConcedingUser, false);
+          }
+        }
+        return;
+      }
+
+      // Manual Kickoff Wait State (Start, Halftime, After Goals in H2H)
+      if (sim.matchPhase === 'KICKOFF_WAIT') {
+        sim.ball.x = 0;
+        sim.ball.y = 0.45;
+        sim.ball.z = 0;
+        sim.ball.vx = 0;
+        sim.ball.vy = 0;
+        sim.ball.vz = 0;
+        sim.ball.owner = null;
+        ballMesh.position.set(0, 0, 0);
+
+        stepChargeIndicators(dt);
+
+        const koControlled =
+          sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+          sim.userTeam[sim.controlledIndex];
+
+        if (sim.kickoffState.isUserTeam && koControlled) {
+          const aim = getAimVector(koControlled);
+          koControlled.facing = aim.angle;
+          const koMode: AimMode = sim.passCharge.active
+            ? sim.passCharge.isThrough
+              ? 'through'
+              : 'pass'
+            : 'idle';
+          const koCharge = sim.passCharge.active ? sim.passCharge.charge : 0.35;
+          aimArrow.update(true, 0, 0, aim.angle, koCharge, koMode);
+          const previewTgt = findBestPassTarget(
+            koControlled,
+            aim.x,
+            aim.z,
+            sim.passCharge.isThrough,
+            koCharge
+          );
+          targetRing.update(
+            Boolean(previewTgt),
+            previewTgt ? previewTgt.x : 0,
+            previewTgt ? previewTgt.z : 0,
+            sim.passCharge.active,
+            dt
+          );
+        } else {
+          aimArrow.update(false, 0, 0, 0, 0.3, 'idle');
+          targetRing.update(false, 0, 0, false, dt);
+        }
+
+        const allKoPlayers = [...sim.userTeam, ...sim.oppTeam];
+        allKoPlayers.forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, p.id === activePlayerIdRef.current, false);
+        });
+
+        if (!sim.kickoffState.isUserTeam) {
+          const gi = guestInputRef.current;
+          const guestPressedKickoff =
+            isOnlineHost &&
+            gi.actionSeq !== lastProcessedGuestSeqRef.current.actionSeq &&
+            (gi.action === 'pass' || gi.action === 'through' || gi.action === 'cross');
+
+          if (!isOnlineHost) {
+            sim.kickoffState.timer -= dt;
+          }
+          if ((!isOnlineHost && sim.kickoffState.timer <= 0) || guestPressedKickoff) {
+            if (guestPressedKickoff) {
+              lastProcessedGuestSeqRef.current.actionSeq = gi.actionSeq;
+            }
+            playWhistleSound();
+            const oppStriker =
+              sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+            const oppMid =
+              sim.oppTeam.find((p) => p.role === 'MID') ||
+              sim.oppTeam.find((p) => p !== oppStriker && p.role !== 'GK') ||
+              oppStriker;
+            const dx = oppMid.x - sim.ball.x;
+            const dz = oppMid.z - sim.ball.z;
+            const d = Math.max(0.5, Math.hypot(dx, dz));
+            sim.ball.owner = null;
+            sim.ball.pickupCooldown = 0.08;
+            if (oppStriker) {
+              oppStriker.pickupCooldown = 0.3;
+              oppStriker.facing = Math.atan2(dx, dz);
+              oppStriker.rig.kickTimer = 0.25;
+            }
+            sim.ball.vx = (dx / d) * 26;
+            sim.ball.vz = (dz / d) * 26;
+            sim.ball.vy = 0.4;
+            sim.ball.curveZ = 0;
+            sim.ball.lastTouchIsUser = false;
+            sim.ball.lastTouchName = oppStriker?.name || 'Striker';
+            if (isOnlineHost && oppMid && oppMid.role !== 'GK') {
+              const midIdx = sim.oppTeam.indexOf(oppMid);
+              if (midIdx >= 0) sim.awayControlledIndex = midIdx;
+              sim.awayPassTargetLockTimer = 1.4;
+              sim.awayLockedReceiverId = oppMid.id;
+            }
+            sim.matchPhase = 'PLAYING';
+            hudSyncRef.current.phaseTitle = null;
+            hudSyncRef.current.phaseSubtitle = null;
+            setPhasePrompt(null);
+            setHasPossession(false);
+          }
+        }
+
+        updateBroadcastCamera(dt, koControlled);
+        return;
+      }
+
+      // Manual Goal Kick Wait State
+      if (sim.matchPhase === 'GOAL_KICK_WAIT') {
+        const gkState = sim.goalKickState;
+        sim.ball.x = gkState.spotX;
+        sim.ball.y = 0.45;
+        sim.ball.z = gkState.spotZ;
+        sim.ball.vx = 0;
+        sim.ball.vy = 0;
+        sim.ball.vz = 0;
+        sim.ball.owner = null;
+        ballMesh.position.set(sim.ball.x, 0, sim.ball.z);
+
+        stepChargeIndicators(dt);
+
+        const gkTeam = gkState.isUserTeam ? sim.userTeam : sim.oppTeam;
+        const gk = gkTeam.find((p) => p.role === 'GK') || gkTeam[0];
+
+        if (gkState.isUserTeam) {
+          let steer = sim.joystick.active ? sim.joystick.dirX : 0;
+          if (sim.keys.left) steer -= 1;
+          if (sim.keys.right) steer += 1;
+          steer = THREE.MathUtils.clamp(steer, -1, 1);
+
+          if (Math.abs(steer) > 0.06) {
+            gkState.aimAngle = THREE.MathUtils.clamp(
+              gkState.aimAngle - steer * 1.45 * dt,
+              Math.PI / 2 - 0.98,
+              Math.PI / 2 + 0.98
+            );
+          }
+
+          if (gk) {
+            gk.x = gkState.spotX - Math.sin(gkState.aimAngle) * 1.15;
+            gk.z = gkState.spotZ - Math.cos(gkState.aimAngle) * 1.15;
+            gk.facing = gkState.aimAngle;
+          }
+
+          const aimDirX = Math.sin(gkState.aimAngle);
+          const aimDirZ = Math.cos(gkState.aimAngle);
+          const activeMode: AimMode = sim.shootTouch.active
+            ? 'shoot'
+            : sim.passCharge.active
+              ? sim.passCharge.isThrough
+                ? 'through'
+                : 'pass'
+              : 'idle';
+          const activeCharge = sim.shootTouch.active
+            ? sim.shootTouch.charge
+            : sim.passCharge.active
+              ? sim.passCharge.charge
+              : 0.4;
+          aimArrow.update(
+            true,
+            gkState.spotX,
+            gkState.spotZ,
+            gkState.aimAngle,
+            activeCharge,
+            activeMode
+          );
+
+          if (gk) {
+            const previewTgt = findBestPassTarget(gk, aimDirX, aimDirZ, false, activeCharge);
+            targetRing.update(
+              Boolean(previewTgt),
+              previewTgt ? previewTgt.x : 0,
+              previewTgt ? previewTgt.z : 0,
+              sim.passCharge.active,
+              dt
+            );
+          }
+
+          updateGoalKickCamera(dt);
+        } else {
+          aimArrow.update(false, 0, 0, 0, 0.3, 'idle');
+          targetRing.update(false, 0, 0, false, dt);
+          gkState.aiTimer -= dt;
+          if (gkState.aiTimer <= 0) {
+            const target =
+              sim.oppTeam.find((p) => p.role === 'MID') ||
+              sim.oppTeam.find((p) => p.role !== 'GK') ||
+              gk;
+            const dx = target.x - sim.ball.x;
+            const dz = target.z - sim.ball.z;
+            const d = Math.max(1, Math.hypot(dx, dz));
+            sim.ball.owner = null;
+            sim.ball.pickupCooldown = 0.08;
+            if (gk) {
+              gk.pickupCooldown = 0.35;
+              gk.facing = Math.atan2(dx, dz);
+              gk.rig.kickTimer = 0.28;
+            }
+            sim.ball.vx = (dx / d) * 32;
+            sim.ball.vz = (dz / d) * 32;
+            sim.ball.vy = 5.4;
+            sim.ball.curveZ = 0;
+            sim.ball.lastTouchIsUser = false;
+            sim.ball.lastTouchName = gk?.name || 'Courtois';
+            sim.matchPhase = 'PLAYING';
+            hudSyncRef.current.phaseTitle = null;
+            hudSyncRef.current.phaseSubtitle = null;
+            setPhasePrompt(null);
+            setHasPossession(false);
+          }
+          updateBroadcastCamera(dt);
+        }
+
+        const allGkPlayers = [...sim.userTeam, ...sim.oppTeam];
+        allGkPlayers.forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, p.id === activePlayerIdRef.current, false);
+        });
+        return;
+      }
+
+      if (sim.ball.pickupCooldown > 0) {
+        sim.ball.pickupCooldown = Math.max(0, sim.ball.pickupCooldown - dt);
+      }
+      if (sim.rainbowProtectTimer > 0) {
+        sim.rainbowProtectTimer = Math.max(0, sim.rainbowProtectTimer - dt);
+      }
+      if (sim.powerTrailTimer > 0) {
+        sim.powerTrailTimer = Math.max(0, sim.powerTrailTimer - dt);
+      }
+      sim.userTeam.forEach((p) => {
+        if (p.pickupCooldown > 0) p.pickupCooldown = Math.max(0, p.pickupCooldown - dt);
+        if (p.skillDodgeTimer > 0) p.skillDodgeTimer = Math.max(0, p.skillDodgeTimer - dt);
+      });
+      sim.oppTeam.forEach((p) => {
+        if (p.pickupCooldown > 0) p.pickupCooldown = Math.max(0, p.pickupCooldown - dt);
+        if (p.skillDodgeTimer > 0) p.skillDodgeTimer = Math.max(0, p.skillDodgeTimer - dt);
+      });
+      if (sim.autoSwitchCooldown > 0) {
+        sim.autoSwitchCooldown = Math.max(0, sim.autoSwitchCooldown - dt);
+      }
+      if (sim.passTargetLockTimer > 0) {
+        sim.passTargetLockTimer = Math.max(0, sim.passTargetLockTimer - dt);
+        // Unlock early once the ball reaches the intended receiver or is intercepted by an opponent
+        if (sim.ball.owner) {
+          if (
+            (sim.lockedReceiverId && sim.ball.owner.id === sim.lockedReceiverId) ||
+            !sim.ball.owner.isUser
+          ) {
+            sim.passTargetLockTimer = 0;
+            sim.lockedReceiverId = null;
+          }
+        }
+        if (sim.passTargetLockTimer <= 0) {
+          sim.lockedReceiverId = null;
+        }
+      }
+
+      // Live active player lookup via mutable ref (never stale closure)
+      let curControlled =
+        sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+        sim.userTeam[sim.controlledIndex];
+      const curIsGK = !curControlled || curControlled.role === 'GK';
+
+      // While a pass is in flight and locked to the receiver, never auto-switch away
+      const isPassLocked = sim.passTargetLockTimer > 0;
+
+      // Instant Defensive & Loose-Ball Switching: every 0.1s, 1.0-unit hysteresis,
+      // pick closest outfield player to where the ball will be in 0.25s
+      const oppHasBall = Boolean(sim.ball.owner && !sim.ball.owner.isUser);
+      const isLooseBall = sim.ball.owner === null && !isPassLocked;
+      if (!isPassLocked && (oppHasBall || isLooseBall)) {
+        sim.autoSwitchCheckTimer -= dt;
+        if (curIsGK || (sim.autoSwitchCheckTimer <= 0 && sim.autoSwitchCooldown <= 0)) {
+          sim.autoSwitchCheckTimer = 0.1;
+          const predX = sim.ball.x + sim.ball.vx * 0.25;
+          const predZ = sim.ball.z + sim.ball.vz * 0.25;
+          const closestIdx = findClosestIndex(sim.userTeam, predX, predZ, -1, true);
+          const candidate = sim.userTeam[closestIdx];
+          if (candidate && candidate.id !== activePlayerIdRef.current) {
+            const curDist = curControlled
+              ? Math.hypot(curControlled.x - predX, curControlled.z - predZ)
+              : Infinity;
+            const candDist = Math.hypot(candidate.x - predX, candidate.z - predZ);
+            if (curIsGK || candDist + 1.0 <= curDist) {
+              // Preserve momentum: mark short carry window so velocity is not snapped to zero
+              candidate.switchMomentumTimer = 0.2;
+              syncActivePlayer(candidate);
+              curControlled = candidate;
+            }
+          }
+        }
+      } else if (!isPassLocked) {
+        sim.autoSwitchCheckTimer = 0.08;
+      }
+
+      stepChargeIndicators(dt);
+
+      // 1. Move Controlled User Player (camera-relative screen axes + smooth receiver path momentum + stamina)
+      const controlled = curControlled;
+      if (controlled) {
+        const screenInput = getScreenDirectionalInput();
+        const ovrScale = 0.9 + (controlled.ovr - 115) * 0.02; // Higher OVR = faster sprint
+        const paceScale = 0.92 + ((controlled.pace ?? 90) - 90) * 0.006;
+        const staminaFactor = 0.78 + 0.22 * (controlled.stamina / 100);
+        const baseSpeed = 11.2 * ovrScale * paceScale * staminaFactor;
+        const isSprinting = sim.sprintHeld || controlled.rouletteTimer > 0;
+        const speed = isSprinting ? baseSpeed * 1.38 : baseSpeed;
+
+        // Realistic stamina drain during active play
+        const ctrlDrain = (isSprinting && screenInput.hasInput ? 1.85 : screenInput.hasInput ? 0.95 : 0.32) * dt;
+        controlled.stamina = Math.max(15, controlled.stamina - ctrlDrain);
+
+        if (controlled.switchMomentumTimer > 0) {
+          controlled.switchMomentumTimer = Math.max(0, controlled.switchMomentumTimer - dt);
+        }
+
+        // Compute target point on incoming pass/cross path when actively receiving
+        let pathAssistVx = 0;
+        let pathAssistVz = 0;
+        let hasPathAssist = false;
+        let ballDistToReceiver = Infinity;
+        if (sim.crossTargetId === controlled.id && sim.ball.owner === null) {
+          ballDistToReceiver = Math.hypot(sim.crossDestX - controlled.x, sim.crossDestZ - controlled.z);
+          const bx = sim.crossDestX - controlled.x;
+          const bz = sim.crossDestZ - controlled.z;
+          const bd = Math.hypot(bx, bz);
+          if (bd > 0.35) {
+            hasPathAssist = true;
+            const guideSpeed = speed * 1.04;
+            pathAssistVx = (bx / bd) * guideSpeed;
+            pathAssistVz = (bz / bd) * guideSpeed;
+          }
+        } else if (isPassLocked && sim.lockedReceiverId === controlled.id && sim.ball.owner === null) {
+          const bSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
+          ballDistToReceiver = Math.hypot(sim.ball.x - controlled.x, sim.ball.z - controlled.z);
+          let interceptX = sim.ball.x;
+          let interceptZ = sim.ball.z;
+          if (bSpeed > 1.5 && ballDistToReceiver > 2.2) {
+            const ux = sim.ball.vx / bSpeed;
+            const uz = sim.ball.vz / bSpeed;
+            const proj = Math.max(
+              0,
+              (controlled.x - sim.ball.x) * ux + (controlled.z - sim.ball.z) * uz
+            );
+            interceptX = sim.ball.x + ux * proj;
+            interceptZ = sim.ball.z + uz * proj;
+          }
+          const bx = interceptX - controlled.x;
+          const bz = interceptZ - controlled.z;
+          const bd = Math.hypot(bx, bz);
+          if (bd > 0.2) {
+            hasPathAssist = true;
+            const guideSpeed = speed * 0.94;
+            pathAssistVx = (bx / bd) * guideSpeed;
+            pathAssistVz = (bz / bd) * guideSpeed;
+          }
+        }
+
+        if (controlled.skillMoveTimer > 0) {
+          controlled.skillMoveTimer = Math.max(0, controlled.skillMoveTimer - dt);
+          const progress =
+            controlled.skillMoveDuration > 0
+              ? 1 - controlled.skillMoveTimer / controlled.skillMoveDuration
+              : 1;
+          const fwdX = controlled.skillDirX;
+          const fwdZ = controlled.skillDirZ;
+          const latX = -fwdZ;
+          const latZ = fwdX;
+
+          if (controlled.skillMoveType === 'rainbow') {
+            // Player sprints forward under the rainbow flick arc
+            const burst = baseSpeed * 1.48;
+            controlled.vx = fwdX * burst;
+            controlled.vz = fwdZ * burst;
+            controlled.facing = Math.atan2(fwdX, fwdZ);
+          } else if (controlled.skillMoveType === 'elastico') {
+            // Quick lateral left-right snap burst (vx/vz lateral + forward impulse)
+            const snapPhase = progress < 0.42 ? 1 : -1;
+            const latSpeed = snapPhase * controlled.skillSide * (progress < 0.42 ? 15.5 : 17.5);
+            const fwdSpeed = progress < 0.42 ? baseSpeed * 0.85 : baseSpeed * 1.52;
+            controlled.vx = fwdX * fwdSpeed + latX * latSpeed;
+            controlled.vz = fwdZ * fwdSpeed + latZ * latSpeed;
+            controlled.facing = Math.atan2(fwdX, fwdZ);
+          } else if (controlled.skillMoveType === 'roulette') {
+            // Curve tightly past defender while spinning 360 degrees
+            const arcSide = Math.sin(progress * Math.PI) * controlled.skillSide * 8.5;
+            const fwdSpeed = baseSpeed * 1.32;
+            controlled.vx = fwdX * fwdSpeed + latX * arcSide;
+            controlled.vz = fwdZ * fwdSpeed + latZ * arcSide;
+          }
+
+          if (controlled.skillMoveTimer <= 0) {
+            controlled.skillMoveType = 'none';
+          }
+        } else if (controlled.tackleTimer > 0) {
+          controlled.tackleTimer -= dt;
+        } else if (sim.powerShotWindup.active && sim.powerShotWindup.shooterId === controlled.id) {
+          // Planted 0.35s Power Shot wind-up stance
+          controlled.vx *= Math.pow(0.02, dt);
+          controlled.vz *= Math.pow(0.02, dt);
+          if (screenInput.hasInput) {
+            controlled.facing = Math.atan2(screenInput.x, screenInput.z);
+          } else {
+            controlled.facing = Math.atan2(PITCH_LENGTH / 2 - 1 - controlled.x, -controlled.z);
+          }
+        } else if (screenInput.hasInput) {
+          const blendRate = controlled.switchMomentumTimer > 0 ? 14 : 28;
+          const t = Math.min(1, blendRate * dt);
+          let targetVx = screenInput.x * speed;
+          let targetVz = screenInput.z * speed;
+
+          if (hasPathAssist) {
+            const assistWeight = ballDistToReceiver < 4.0 ? 0.5 : 0.32;
+            targetVx = targetVx * (1 - assistWeight) + pathAssistVx * assistWeight;
+            targetVz = targetVz * (1 - assistWeight) + pathAssistVz * assistWeight;
+          }
+
+          controlled.vx += (targetVx - controlled.vx) * t;
+          controlled.vz += (targetVz - controlled.vz) * t;
+          controlled.facing = Math.atan2(screenInput.x, screenInput.z);
+        } else if (hasPathAssist) {
+          // Keep idle receiver moving smoothly toward the incoming ball's path
+          const t = Math.min(1, 16 * dt);
+          controlled.vx += (pathAssistVx - controlled.vx) * t;
+          controlled.vz += (pathAssistVz - controlled.vz) * t;
+          if (Math.hypot(controlled.vx, controlled.vz) > 0.3) {
+            controlled.facing = Math.atan2(controlled.vx, controlled.vz);
+          }
+        } else {
+          // Milder deceleration while carrying post-switch momentum
+          const damp = controlled.switchMomentumTimer > 0 ? Math.pow(0.08, dt) : Math.pow(0.001, dt);
+          controlled.vx *= damp;
+          controlled.vz *= damp;
+        }
+
+        if (controlled.rouletteTimer > 0) {
+          controlled.rouletteTimer = Math.max(0, controlled.rouletteTimer - dt);
+        }
+
+        // Step active 0.35s Power Shot zoom wind-up
+        if (sim.powerShotWindup.active) {
+          const windupShooter = sim.userTeam.find((p) => p.id === sim.powerShotWindup.shooterId);
+          const windupDist = windupShooter
+            ? Math.hypot(windupShooter.x - sim.ball.x, windupShooter.z - sim.ball.z)
+            : Infinity;
+          const validWindup =
+            windupShooter &&
+            sim.matchPhase === 'PLAYING' &&
+            (sim.ball.owner === windupShooter ||
+              (sim.ball.owner === null && windupDist < 4.5));
+
+          if (!validWindup) {
+            sim.powerShotWindup.active = false;
+            sim.shootTouch.active = false;
+            setShootCharge(0);
+            setShotModAim('normal');
+          } else {
+            sim.powerShotWindup.timer -= dt;
+            if (sim.powerShotWindup.timer <= 0) {
+              const finalCharge = sim.powerShotWindup.charge;
+              const isAir = sim.powerShotWindup.isAirborne;
+              sim.powerShotWindup.active = false;
+              sim.shootTouch.active = false;
+              sim.shootTouch.pointerId = null;
+              setShootCharge(0);
+              setShotModAim('normal');
+              executeShot(windupShooter, finalCharge, 'power', isAir);
+            }
+          }
+        }
+      }
+
+      // Active Goalkeeper AI: Goal-line tracking, 1v1 box rush & smother, and diving save prediction
+      const updateGoalkeeperAI = (gk: SimPlayer, isUserGK: boolean) => {
+        const goalLineX = isUserGK ? -50.2 : 50.2;
+        const forwardSign = isUserGK ? 1 : -1;
+        gk.facing = isUserGK ? Math.PI / 2 : -Math.PI / 2;
+
+        // 1. If GK caught/claimed the ball -> hold briefly, then pass out to a teammate
+        if (sim.ball.owner === gk) {
+          gk.gkHoldTimer -= dt;
+          gk.vx = (goalLineX + forwardSign * 1.5 - gk.x) * 4;
+          gk.vz = (0 - gk.z) * 4;
+          if (gk.gkHoldTimer <= 0) {
+            if (modeRef.current === 'vs_attack') {
+              setupVSAChance();
+              return;
+            }
+            const team = isUserGK ? sim.userTeam : sim.oppTeam;
+            const target = team.find((t) => t.role === 'MID') || team.find((t) => t.role !== 'GK') || gk;
+            const dx = target.x - gk.x;
+            const dz = target.z - gk.z;
+            const dist = Math.max(1, Math.hypot(dx, dz));
+            sim.ball.owner = null;
+            sim.ball.pickupCooldown = 0.08;
+            gk.pickupCooldown = 0.35;
+            sim.ball.vx = (dx / dist) * 28;
+            sim.ball.vz = (dz / dist) * 28;
+            sim.ball.vy = 3.8;
+            sim.ball.curveZ = 0;
+            sim.ball.lastTouchIsUser = isUserGK;
+            sim.ball.lastTouchName = gk.name;
+            gk.rig.kickTimer = 0.25;
+            if (isUserGK && target.role !== 'GK') {
+              target.switchMomentumTimer = 0.2;
+              syncActivePlayer(target);
+              sim.passTargetLockTimer = 1.6;
+              sim.lockedReceiverId = target.id;
+              sim.autoSwitchCooldown = 0.35;
+            } else if (!isUserGK && isOnlineHost && target.role !== 'GK') {
+              const tIdx = sim.oppTeam.indexOf(target);
+              if (tIdx >= 0) sim.awayControlledIndex = tIdx;
+              sim.awayPassTargetLockTimer = 1.6;
+              sim.awayLockedReceiverId = target.id;
+              sim.awayAutoSwitchCooldown = 0.35;
+            }
+            setHasPossession(isUserGK);
+          }
+          return;
+        }
+
+        // 2. Active 3D Diving Save Physics (rotation.z handled in animatePlayerRig)
+        if (gk.diveTimer > 0) {
+          gk.diveTimer = Math.max(0, gk.diveTimer - dt);
+          gk.vx = (goalLineX + forwardSign * 0.4 - gk.x) * 6;
+          gk.vz = (gk.diveTargetZ - gk.z) * 8.5;
+          return;
+        }
+
+        // 3. Diving Save Prediction when a shot (speed > 14) heads toward this GK's goal
+        const ballSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
+        const isIncomingShot =
+          sim.ball.owner === null &&
+          ballSpeed > 14 &&
+          (isUserGK
+            ? sim.ball.vx < -8 && sim.ball.x < 18
+            : sim.ball.vx > 8 && sim.ball.x > -18);
+
+        if (isIncomingShot) {
+          const tCross = (goalLineX - sim.ball.x) / sim.ball.vx;
+          if (tCross > 0.01 && tCross < 1.35) {
+            const predZ =
+              sim.ball.z + sim.ball.vz * tCross + 0.5 * sim.ball.curveZ * tCross * tCross;
+            const predY = Math.max(
+              0.45,
+              sim.ball.y + sim.ball.vy * tCross - 0.5 * 18 * tCross * tCross
+            );
+            if (Math.abs(predZ) <= GOAL_HALF_WIDTH + 1.8) {
+              const targetZ = THREE.MathUtils.clamp(
+                predZ,
+                -GOAL_HALF_WIDTH + 0.25,
+                GOAL_HALF_WIDTH - 0.25
+              );
+              const dz = targetZ - gk.z;
+              if (Math.abs(dz) > 0.3 || predY > 1.1 || ballSpeed > 20) {
+                gk.diveDuration = 0.72;
+                gk.diveTimer = 0.72;
+                gk.diveDir = dz >= 0 ? 1 : -1;
+                gk.diveTargetZ = targetZ;
+                gk.diveHeight = THREE.MathUtils.clamp(predY - 0.65, 0.3, 2.05);
+                return;
+              }
+            }
+          }
+        }
+
+        // 4. 1v1 Rush: attacker enters penalty box (< 16 from goal line) and distToBall < 10 unblocked
+        const boxDepth = Math.abs(sim.ball.x - goalLineX);
+        const distToBall = Math.hypot(gk.x - sim.ball.x, gk.z - sim.ball.z);
+        const oppAttackingBox =
+          boxDepth < 16 &&
+          Math.abs(sim.ball.z) < 16 &&
+          distToBall < 10 &&
+          (!sim.ball.owner || sim.ball.owner.isUser !== isUserGK);
+
+        if (oppAttackingBox) {
+          const teamDefenders = isUserGK ? sim.userTeam : sim.oppTeam;
+          const blockerBetween = teamDefenders.some(
+            (d) =>
+              d.role !== 'GK' &&
+              Math.hypot(d.x - sim.ball.x, d.z - sim.ball.z) < 2.2 &&
+              (isUserGK ? d.x > sim.ball.x - 1.5 : d.x < sim.ball.x + 1.5)
+          );
+          if (!blockerBetween) {
+            const dx = sim.ball.x - gk.x;
+            const dz = sim.ball.z - gk.z;
+            const d = Math.max(0.1, Math.hypot(dx, dz));
+            gk.vx = (dx / d) * 11.4;
+            gk.vz = (dz / d) * 11.4;
+            gk.facing = Math.atan2(dx, dz);
+
+            // Smother & claim ball within 1.3 units!
+            if (d < 1.3 && sim.ball.y < 2.1 && gk.pickupCooldown <= 0) {
+              sim.ball.owner = gk;
+              gk.gkHoldTimer = 0.8;
+              sim.ball.pickupCooldown = 0.3;
+              sim.ball.lastTouchIsUser = isUserGK;
+              sim.ball.lastTouchName = gk.name;
+              sim.ball.curveZ = 0;
+              setHasPossession(isUserGK);
+              setChanceBanner('GK CLAIM!');
+              window.setTimeout(() => setChanceBanner(null), 900);
+            }
+            return;
+          }
+        }
+
+        // 5. Goal-line Positioning: strafe along goal line tracking ball's lateral angle
+        const patrolX = goalLineX + forwardSign * 0.65;
+        const desiredZ = THREE.MathUtils.clamp(
+          sim.ball.z * 0.65,
+          -GOAL_HALF_WIDTH + 0.5,
+          GOAL_HALF_WIDTH - 0.5
+        );
+        gk.vx = (patrolX - gk.x) * 4.8;
+        gk.vz = THREE.MathUtils.clamp((desiredZ - gk.z) * 5.8, -10.5, 10.5);
+      };
+
+      // 2. Smart Teammate AI (User Team off-ball)
+      const userHasBall = sim.ball.owner ? sim.ball.owner.isUser : sim.ball.lastTouchIsUser;
+      sim.userTeam.forEach((p, idx) => {
+        if (p.role === 'GK') {
+          updateGoalkeeperAI(p, true);
+          return;
+        }
+        if (p.id === activePlayerIdRef.current) return;
+
+        let tx = p.homeX;
+        let tz = p.homeZ;
+        if (userHasBall) {
+          if (p.role === 'FWD') {
+            tx = Math.min(44, Math.max(p.homeX + 20, sim.ball.x + 12));
+            tz = p.homeZ + Math.sin(performance.now() * 0.0015 + idx) * 3;
+          } else if (p.role === 'MID') {
+            tx = THREE.MathUtils.clamp(sim.ball.x + (p.homeX + 12) * 0.65, -26, 36);
+            tz = p.homeZ;
+          } else {
+            tx = THREE.MathUtils.clamp(sim.ball.x - 18 + (p.homeX + 32) * 0.5, -42, 12);
+            tz = p.homeZ;
+          }
+        } else {
+          if (sim.pressHeld && idx === findClosestIndex(sim.userTeam, sim.ball.x, sim.ball.z, sim.controlledIndex)) {
+            tx = sim.ball.x;
+            tz = sim.ball.z;
+          } else {
+            tx = Math.max(-44, Math.min(p.homeX, sim.ball.x - 8));
+            tz = p.homeZ * 0.8 + sim.ball.z * 0.2;
+          }
+        }
+
+        const dx = tx - p.x;
+        const dz = tz - p.z;
+        const dist = Math.hypot(dx, dz);
+        const staminaFactor = 0.8 + 0.2 * (p.stamina / 100);
+        const aiSpeed = 9.5 * staminaFactor;
+        const moveRatio = Math.min(1.2, Math.hypot(p.vx, p.vz) / 10);
+        p.stamina = Math.max(15, p.stamina - (0.42 + moveRatio * 0.72) * dt);
+        if (dist > 0.8) {
+          p.vx = (dx / dist) * aiSpeed;
+          p.vz = (dz / dist) * aiSpeed;
+          p.facing = Math.atan2(dx, dz);
+        } else {
+          p.vx *= 0.85;
+          p.vz *= 0.85;
+        }
+      });
+
+      // 3. Smart Opponent AI OR Online Guest Controller (on Host)
+      if (sim.awaySkillCooldown > 0) {
+        sim.awaySkillCooldown = Math.max(0, sim.awaySkillCooldown - dt);
+      }
+      if (sim.awayAutoSwitchCooldown > 0) {
+        sim.awayAutoSwitchCooldown = Math.max(0, sim.awayAutoSwitchCooldown - dt);
+      }
+      if (sim.awayPassTargetLockTimer > 0) {
+        sim.awayPassTargetLockTimer = Math.max(0, sim.awayPassTargetLockTimer - dt);
+        if (sim.ball.owner) {
+          if (
+            (sim.awayLockedReceiverId && sim.ball.owner.id === sim.awayLockedReceiverId) ||
+            sim.ball.owner.isUser
+          ) {
+            sim.awayPassTargetLockTimer = 0;
+            sim.awayLockedReceiverId = null;
+          }
+        }
+        if (sim.awayPassTargetLockTimer <= 0) sim.awayLockedReceiverId = null;
+      }
+
+      if (isOnlineHost) {
+        const gi = guestInputRef.current;
+
+        // Auto-switch Away defender when Home has possession or ball is loose
+        const homeHasBall = Boolean(sim.ball.owner && sim.ball.owner.isUser);
+        const isAwayLoose = sim.ball.owner === null && sim.awayPassTargetLockTimer <= 0;
+        let awayCtrl = sim.oppTeam[sim.awayControlledIndex];
+        const awayCtrlGK = !awayCtrl || awayCtrl.role === 'GK';
+        if (sim.awayPassTargetLockTimer <= 0 && (homeHasBall || isAwayLoose)) {
+          sim.awayAutoSwitchCheckTimer -= dt;
+          if (awayCtrlGK || (sim.awayAutoSwitchCheckTimer <= 0 && sim.awayAutoSwitchCooldown <= 0)) {
+            sim.awayAutoSwitchCheckTimer = 0.1;
+            const predX = sim.ball.x + sim.ball.vx * 0.25;
+            const predZ = sim.ball.z + sim.ball.vz * 0.25;
+            const closestIdx = findClosestIndex(sim.oppTeam, predX, predZ, -1, true);
+            const cand = sim.oppTeam[closestIdx];
+            if (cand && closestIdx !== sim.awayControlledIndex) {
+              const curD = awayCtrl ? Math.hypot(awayCtrl.x - predX, awayCtrl.z - predZ) : Infinity;
+              const candD = Math.hypot(cand.x - predX, cand.z - predZ);
+              if (awayCtrlGK || candD + 1.0 <= curD) {
+                cand.switchMomentumTimer = 0.2;
+                sim.awayControlledIndex = closestIdx;
+                awayCtrl = cand;
+              }
+            }
+          }
+        }
+
+        // Process discrete Guest skill move
+        if (gi.skillSeq !== lastProcessedGuestSeqRef.current.skillSeq) {
+          lastProcessedGuestSeqRef.current.skillSeq = gi.skillSeq;
+          if (gi.skill !== 'none' && sim.awaySkillCooldown <= 0 && awayCtrl && awayCtrl.role !== 'GK') {
+            const distB = Math.hypot(awayCtrl.x - sim.ball.x, awayCtrl.z - sim.ball.z);
+            if (sim.ball.owner === awayCtrl || (sim.ball.owner === null && distB < 2.2 && sim.ball.pickupCooldown <= 0)) {
+              sim.ball.owner = awayCtrl;
+              const hasMove = Math.hypot(gi.moveX, gi.moveZ) > 0.1;
+              const dx = hasMove ? gi.moveX : Math.sin(awayCtrl.facing);
+              const dz = hasMove ? gi.moveZ : Math.cos(awayCtrl.facing);
+              const dm = Math.max(0.01, Math.hypot(dx, dz));
+              const fx = dx / dm;
+              const fz = dz / dm;
+              sim.awaySkillCooldown = 1.5;
+              awayCtrl.skillMoveType = gi.skill;
+              awayCtrl.skillDirX = fx;
+              awayCtrl.skillDirZ = fz;
+              awayCtrl.skillSide = 1;
+              awayCtrl.facing = Math.atan2(fx, fz);
+              if (gi.skill === 'rainbow') {
+                awayCtrl.skillMoveDuration = 0.54;
+                awayCtrl.skillMoveTimer = 0.54;
+                awayCtrl.skillDodgeTimer = 0.72;
+                sim.rainbowProtectTimer = 0.5;
+                sim.ball.owner = null;
+                sim.ball.pickupCooldown = 0.1;
+                awayCtrl.pickupCooldown = 0.34;
+                sim.ball.vx = fx * 14.5;
+                sim.ball.vz = fz * 14.5;
+                sim.ball.vy = 8.8;
+                sim.ball.curveZ = 0;
+                sim.ball.lastTouchIsUser = false;
+                sim.ball.lastTouchName = awayCtrl.name;
+                sim.awayLockedReceiverId = awayCtrl.id;
+                sim.awayPassTargetLockTimer = 0.72;
+                awayCtrl.rig.kickTimer = 0.25;
+              } else if (gi.skill === 'elastico') {
+                awayCtrl.skillMoveDuration = 0.44;
+                awayCtrl.skillMoveTimer = 0.44;
+                awayCtrl.skillDodgeTimer = 0.65;
+                awayCtrl.vx = fx * 8 - fz * 15;
+                awayCtrl.vz = fz * 8 + fx * 15;
+              } else {
+                awayCtrl.skillMoveDuration = 0.55;
+                awayCtrl.skillMoveTimer = 0.55;
+                awayCtrl.rouletteTimer = 0.55;
+                awayCtrl.skillDodgeTimer = 0.7;
+              }
+            }
+          }
+        }
+
+        // Process discrete Guest actions (pass/through/cross/shoot/switch/tackle)
+        if (gi.actionSeq !== lastProcessedGuestSeqRef.current.actionSeq) {
+          lastProcessedGuestSeqRef.current.actionSeq = gi.actionSeq;
+          if (gi.action === 'switch') {
+            const predX = sim.ball.x + sim.ball.vx * 0.25;
+            const predZ = sim.ball.z + sim.ball.vz * 0.25;
+            const nextIdx = findClosestIndex(sim.oppTeam, predX, predZ, sim.awayControlledIndex, true);
+            if (sim.oppTeam[nextIdx]) {
+              sim.oppTeam[nextIdx].switchMomentumTimer = 0.2;
+              sim.awayControlledIndex = nextIdx;
+              awayCtrl = sim.oppTeam[nextIdx];
+              sim.awayAutoSwitchCooldown = 0.55;
+            }
+          } else if (gi.action === 'tackle' && awayCtrl) {
+            awayCtrl.tackleTimer = 0.35;
+            const dx = sim.ball.x - awayCtrl.x;
+            const dz = sim.ball.z - awayCtrl.z;
+            const d = Math.max(0.5, Math.hypot(dx, dz));
+            awayCtrl.vx = (dx / d) * 20;
+            awayCtrl.vz = (dz / d) * 20;
+            awayCtrl.facing = Math.atan2(dx, dz);
+          } else if ((gi.action === 'pass' || gi.action === 'through' || gi.action === 'cross') && awayCtrl) {
+            const canOneTouch = sim.ball.owner === null && Math.hypot(awayCtrl.x - sim.ball.x, awayCtrl.z - sim.ball.z) < 2.6;
+            if (sim.ball.owner === awayCtrl || canOneTouch) {
+              const hasMove = Math.hypot(gi.moveX, gi.moveZ) > 0.1;
+              const aimX = hasMove ? gi.moveX : Math.sin(awayCtrl.facing);
+              const aimZ = hasMove ? gi.moveZ : Math.cos(awayCtrl.facing);
+              const isThrough = gi.action === 'through';
+              const isCross = gi.action === 'cross';
+              const ch = THREE.MathUtils.clamp(gi.charge, 0.3, 1);
+              const normCh = (ch - 0.3) / 0.7;
+
+              // Find best Away teammate in cone
+              let bestTgt: SimPlayer | null = null;
+              let bestSc = -Infinity;
+              const idealD = isThrough ? 15 + normCh * 25 : isCross ? 24 : 10 + normCh * 24;
+              sim.oppTeam.forEach((m) => {
+                if (m === awayCtrl || m.role === 'GK') return;
+                const dx = m.x - awayCtrl!.x;
+                const dz = m.z - awayCtrl!.z;
+                const dist = Math.hypot(dx, dz);
+                if (dist < 0.75) return;
+                const dot = (dx / dist) * aimX + (dz / dist) * aimZ;
+                if (!isCross && dot < 0.34) return;
+                const sc = dot * 14 - Math.abs(dist - idealD) * 0.08 + (isCross && m.role === 'FWD' ? 10 : 0);
+                if (sc > bestSc) {
+                  bestSc = sc;
+                  bestTgt = m;
+                }
+              });
+
+              const passSpd = isCross ? 30 : THREE.MathUtils.lerp(isThrough ? 30 : 27, isThrough ? 54 : 48, normCh);
+              let dirX = aimX;
+              let dirZ = aimZ;
+              if (bestTgt) {
+                const targetP = bestTgt as SimPlayer;
+                const dx = targetP.x - sim.ball.x;
+                const dz = targetP.z - sim.ball.z;
+                const dd = Math.max(0.5, Math.hypot(dx, dz));
+                dirX = dx / dd;
+                dirZ = dz / dd;
+              }
+              sim.ball.owner = null;
+              sim.ball.pickupCooldown = 0.05;
+              awayCtrl.pickupCooldown = 0.35;
+              sim.ball.vx = dirX * passSpd;
+              sim.ball.vz = dirZ * passSpd;
+              sim.ball.vy = isCross ? 9.0 + normCh * 3.5 : isThrough ? 2.0 + normCh * 2.0 : 0.35;
+              sim.ball.curveZ = 0;
+              sim.ball.lastTouchIsUser = false;
+              sim.ball.lastTouchName = awayCtrl.name;
+              awayCtrl.facing = Math.atan2(dirX, dirZ);
+              awayCtrl.rig.kickTimer = 0.25;
+              if (bestTgt) {
+                const tgtIdx = sim.oppTeam.indexOf(bestTgt);
+                if (tgtIdx >= 0) sim.awayControlledIndex = tgtIdx;
+                sim.awayPassTargetLockTimer = 1.6;
+                sim.awayLockedReceiverId = (bestTgt as SimPlayer).id;
+              }
+            }
+          } else if (gi.action === 'shoot' && awayCtrl) {
+            const distB = Math.hypot(awayCtrl.x - sim.ball.x, awayCtrl.z - sim.ball.z);
+            const isAir = sim.ball.owner === null && sim.ball.y > 0.8 && sim.ball.y <= 3.3 && distB < 4.5;
+            if (sim.ball.owner === awayCtrl || isAir) {
+              const ch = THREE.MathUtils.clamp(gi.charge, 0.3, 1);
+              const ovrF = 0.92 + (awayCtrl.ovr - 115) * 0.025;
+              const shootF = 0.94 + ((awayCtrl.shooting ?? 90) - 90) * 0.005;
+              const baseP = (24 + ch * 19) * ovrF * shootF;
+              const targetX = -PITCH_LENGTH / 2 + 1;
+              let cornerZ = Math.abs(gi.moveZ) > 0.12
+                ? THREE.MathUtils.clamp(awayCtrl.z + gi.moveZ * 14, -GOAL_HALF_WIDTH * 0.82, GOAL_HALF_WIDTH * 0.82)
+                : awayCtrl.z > 0 ? -GOAL_HALF_WIDTH * 0.58 : GOAL_HALF_WIDTH * 0.58;
+              let pwr = gi.shotType === 'power' ? baseP * 1.6 : baseP;
+              let vy = gi.shotType === 'power' ? 1.1 : gi.shotType === 'chip' ? 10.5 : 2.8 + ch * 3.5;
+              let curveZ = 0;
+              if (gi.shotType === 'power') {
+                sim.powerTrailTimer = 1.35;
+              } else if (gi.shotType === 'finesse') {
+                const farSign = awayCtrl.z >= 0 ? -1 : 1;
+                curveZ = farSign * (19 + ch * 9);
+                cornerZ = farSign * GOAL_HALF_WIDTH * 0.6;
+                pwr *= 0.96;
+              } else if (gi.shotType === 'chip') {
+                pwr = Math.max(13, baseP * 0.52);
+              }
+              const dx = targetX - sim.ball.x;
+              const dz = cornerZ - sim.ball.z;
+              const dist = Math.max(1, Math.hypot(dx, dz));
+              sim.ball.owner = null;
+              sim.ball.pickupCooldown = 0.3;
+              awayCtrl.pickupCooldown = 0.3;
+              sim.ball.vx = (dx / dist) * pwr;
+              sim.ball.vz = (dz / dist) * pwr;
+              sim.ball.vy = vy;
+              sim.ball.curveZ = curveZ;
+              sim.ball.lastTouchIsUser = false;
+              sim.ball.lastTouchName = awayCtrl.name;
+              awayCtrl.facing = Math.atan2(dx, dz);
+              awayCtrl.rig.kickTimer = 0.3;
+              setHasPossession(false);
+            }
+          }
+        }
+
+        // Update all 11 Away players
+        const awayHasBall = sim.ball.owner ? !sim.ball.owner.isUser : !sim.ball.lastTouchIsUser;
+        const pressChaserIdx = findClosestIndex(sim.oppTeam, sim.ball.x, sim.ball.z, sim.awayControlledIndex, true);
+        sim.oppTeam.forEach((opp, idx) => {
+          if (opp.role === 'GK') {
+            updateGoalkeeperAI(opp, false);
+            opp.stamina = Math.max(40, opp.stamina - 0.14 * dt);
+            return;
+          }
+
+          const stamF = 0.8 + 0.2 * (opp.stamina / 100);
+          if (opp.switchMomentumTimer > 0) opp.switchMomentumTimer = Math.max(0, opp.switchMomentumTimer - dt);
+          if (opp.rouletteTimer > 0) opp.rouletteTimer = Math.max(0, opp.rouletteTimer - dt);
+
+          if (idx === sim.awayControlledIndex) {
+            const ovrS = 0.9 + (opp.ovr - 115) * 0.02;
+            const paceS = 0.92 + ((opp.pace ?? 90) - 90) * 0.006;
+            const baseSpd = 11.2 * ovrS * paceS * stamF;
+            const spd = gi.sprint || opp.rouletteTimer > 0 ? baseSpd * 1.38 : baseSpd;
+            const hasIn = Math.hypot(gi.moveX, gi.moveZ) > 0.05;
+            opp.stamina = Math.max(15, opp.stamina - (hasIn ? 1.1 : 0.3) * dt);
+
+            if (opp.skillMoveTimer > 0) {
+              opp.skillMoveTimer = Math.max(0, opp.skillMoveTimer - dt);
+              opp.vx = opp.skillDirX * baseSpd * 1.4;
+              opp.vz = opp.skillDirZ * baseSpd * 1.4;
+              if (opp.skillMoveTimer <= 0) opp.skillMoveType = 'none';
+            } else if (opp.tackleTimer > 0) {
+              opp.tackleTimer -= dt;
+            } else if (hasIn) {
+              const mag = Math.min(1, Math.hypot(gi.moveX, gi.moveZ));
+              const nx = gi.moveX / Math.max(0.01, Math.hypot(gi.moveX, gi.moveZ));
+              const nz = gi.moveZ / Math.max(0.01, Math.hypot(gi.moveX, gi.moveZ));
+              const t = Math.min(1, 22 * dt);
+              opp.vx += (nx * spd * mag - opp.vx) * t;
+              opp.vz += (nz * spd * mag - opp.vz) * t;
+              opp.facing = Math.atan2(nx, nz);
+            } else {
+              opp.vx *= Math.pow(0.005, dt);
+              opp.vz *= Math.pow(0.005, dt);
+            }
+            return;
+          }
+
+          // Off-ball Away teammate positioning (attacking left -X)
+          let tx = opp.homeX;
+          let tz = opp.homeZ;
+          if (awayHasBall) {
+            if (opp.role === 'FWD') {
+              tx = Math.max(-44, Math.min(opp.homeX - 20, sim.ball.x - 12));
+              tz = opp.homeZ + Math.sin(performance.now() * 0.0015 + idx) * 3;
+            } else if (opp.role === 'MID') {
+              tx = THREE.MathUtils.clamp(sim.ball.x + (opp.homeX - 12) * 0.65, -36, 26);
+              tz = opp.homeZ;
+            } else {
+              tx = THREE.MathUtils.clamp(sim.ball.x + 18 + (opp.homeX - 32) * 0.5, -12, 42);
+              tz = opp.homeZ;
+            }
+          } else if (gi.press && idx === pressChaserIdx) {
+            tx = sim.ball.x;
+            tz = sim.ball.z;
+          } else {
+            tx = Math.min(44, Math.max(opp.homeX, sim.ball.x + 8));
+            tz = opp.homeZ * 0.8 + sim.ball.z * 0.2;
+          }
+
+          const dx = tx - opp.x;
+          const dz = tz - opp.z;
+          const dist = Math.hypot(dx, dz);
+          const aiSpd = 9.5 * stamF;
+          opp.stamina = Math.max(15, opp.stamina - 0.5 * dt);
+          if (dist > 0.8) {
+            opp.vx = (dx / dist) * aiSpd;
+            opp.vz = (dz / dist) * aiSpd;
+            opp.facing = Math.atan2(dx, dz);
+          } else {
+            opp.vx *= 0.85;
+            opp.vz *= 0.85;
+          }
+        });
+      } else {
+        const chaserIdx = findClosestIndex(sim.oppTeam, sim.ball.x, sim.ball.z, -1, true);
+        sim.oppTeam.forEach((opp, idx) => {
+          if (opp.role === 'GK') {
+            updateGoalkeeperAI(opp, false);
+            opp.stamina = Math.max(40, opp.stamina - 0.14 * dt);
+            return;
+          }
+
+          const oppStaminaFactor = 0.8 + 0.2 * (opp.stamina / 100);
+          const oppMoveRatio = Math.min(1.2, Math.hypot(opp.vx, opp.vz) / 10);
+          opp.stamina = Math.max(15, opp.stamina - (0.45 + oppMoveRatio * 0.75) * dt);
+
+          // Opponent has possession -> dribble left & shoot at user goal!
+          if (sim.ball.owner === opp) {
+            if (modeRef.current === 'vs_attack') {
+              sim.ball.owner = null;
+              sim.ball.vx = -22;
+              sim.ball.vz = (Math.random() - 0.5) * 14;
+              setupVSAChance();
+              return;
+            }
+            const goalDx = -50 - opp.x;
+            const goalDz = 0 - opp.z;
+            const gDist = Math.hypot(goalDx, goalDz);
+            const oppCarrySpeed = 10.5 * oppStaminaFactor;
+            opp.vx = (goalDx / gDist) * oppCarrySpeed;
+            opp.vz = (goalDz / gDist) * oppCarrySpeed;
+            opp.facing = Math.atan2(goalDx, goalDz);
+
+            if (opp.x < -26 && Math.random() < dt * 1.8) {
+              sim.ball.owner = null;
+              sim.ball.pickupCooldown = 0.3;
+              sim.ball.vx = -29;
+              sim.ball.vy = 4.2;
+              sim.ball.vz = (Math.random() - 0.5) * 7;
+              sim.ball.lastTouchIsUser = false;
+              sim.ball.lastTouchName = opp.name;
+              opp.rig.kickTimer = 0.25;
+            }
+            return;
+          }
+
+          // Defend or press ball
+          let tx = opp.homeX;
+          let tz = opp.homeZ;
+          if (idx === chaserIdx) {
+            tx = sim.ball.x;
+            tz = sim.ball.z;
+          } else if (opp.role === 'DEF') {
+            tx = Math.max(20, Math.min(44, sim.ball.x + 12 + (opp.homeX - 32) * 0.4));
+            tz = opp.homeZ * 0.72 + sim.ball.z * 0.28;
+          } else {
+            tx = Math.max(-25, Math.min(35, sim.ball.x + (opp.homeX - 8) * 0.55));
+            tz = opp.homeZ;
+          }
+
+          const dx = tx - opp.x;
+          const dz = tz - opp.z;
+          const dist = Math.hypot(dx, dz);
+          const oppSpeed = (idx === chaserIdx ? 9.6 : 8.4) * oppStaminaFactor;
+          if (dist > 0.8) {
+            opp.vx = (dx / dist) * oppSpeed;
+            opp.vz = (dz / dist) * oppSpeed;
+            opp.facing = Math.atan2(dx, dz);
+          } else {
+            opp.vx *= 0.85;
+            opp.vz *= 0.85;
+          }
+        });
+      }
+
+      // 4. Integrate Player Positions & Animate Articulated 3D Rigs (including 3D GK Dive)
+      const allPlayers = [...sim.userTeam, ...sim.oppTeam];
+      allPlayers.forEach((p) => {
+        p.x = THREE.MathUtils.clamp(p.x + p.vx * dt, -PITCH_LENGTH / 2 - 1, PITCH_LENGTH / 2 + 1);
+        p.z = THREE.MathUtils.clamp(p.z + p.vz * dt, -PITCH_WIDTH / 2 - 1, PITCH_WIDTH / 2 + 1);
+        p.rig.group.position.set(p.x, 0, p.z);
+
+        const speed = Math.hypot(p.vx, p.vz);
+        const isCtrl = p.id === activePlayerIdRef.current;
+        const divePose =
+          p.role === 'GK' && p.diveTimer > 0
+            ? {
+                active: true,
+                progress: 1 - p.diveTimer / p.diveDuration,
+                dirZ: p.diveDir,
+                heightY: p.diveHeight,
+              }
+            : undefined;
+        animatePlayerRig(p.rig, speed, p.facing, dt, isCtrl, p.rouletteTimer > 0, divePose);
+
+        // Exact 360-degree mesh spin during Roulette skill move
+        if (p.skillMoveType === 'roulette' && p.skillMoveTimer > 0 && p.skillMoveDuration > 0) {
+          const prog = 1 - p.skillMoveTimer / p.skillMoveDuration;
+          p.rig.bodyGroup.rotation.y = p.facing + prog * Math.PI * 2 * p.skillSide;
+        }
+
+        // Cocked back leg pose during 0.35s Power Shot wind-up
+        if (sim.powerShotWindup.active && sim.powerShotWindup.shooterId === p.id) {
+          const wProg = 1 - Math.max(0, sim.powerShotWindup.timer) / sim.powerShotWindup.duration;
+          p.rig.rightLegPivot.rotation.x = 0.85 * wProg;
+          p.rig.leftArmPivot.rotation.z = -0.35 * wProg;
+          p.rig.rightArmPivot.rotation.z = 0.35 * wProg;
+        }
+      });
+
+      // 4b. Update 3D Directional Aim Arrow & Target Teammate Ring
+      if (controlled) {
+        const aim = getAimVector(controlled);
+        const activeAimMode: AimMode = sim.shootTouch.active
+          ? 'shoot'
+          : sim.passCharge.active
+            ? sim.passCharge.isThrough
+              ? 'through'
+              : 'pass'
+            : 'idle';
+        const activeCharge = sim.shootTouch.active
+          ? sim.shootTouch.charge
+          : sim.passCharge.active
+            ? sim.passCharge.charge
+            : 0.3;
+
+        aimArrow.update(true, controlled.x, controlled.z, aim.angle, activeCharge, activeAimMode);
+
+        const canAimPass =
+          !sim.shootTouch.active &&
+          (sim.passCharge.active ||
+            sim.ball.owner === controlled ||
+            (sim.ball.owner === null &&
+              Math.hypot(controlled.x - sim.ball.x, controlled.z - sim.ball.z) < 2.8));
+
+        if (canAimPass) {
+          const previewThrough = sim.passCharge.active ? sim.passCharge.isThrough : false;
+          const previewCharge = sim.passCharge.active ? sim.passCharge.charge : 0.3;
+          const targetMate = findBestPassTarget(
+            controlled,
+            aim.x,
+            aim.z,
+            previewThrough,
+            previewCharge
+          );
+          targetRing.update(
+            Boolean(targetMate),
+            targetMate ? targetMate.x : 0,
+            targetMate ? targetMate.z : 0,
+            sim.passCharge.active,
+            dt
+          );
+        } else {
+          targetRing.update(false, 0, 0, false, dt);
+        }
+      } else {
+        aimArrow.update(false, 0, 0, 0, 0.3, 'idle');
+        targetRing.update(false, 0, 0, false, dt);
+      }
+
+      // 5. Ball Physics & Possession
+      if (sim.ball.owner) {
+        const o = sim.ball.owner;
+        if (o.skillMoveType === 'roulette' && o.skillMoveTimer > 0 && o.skillMoveDuration > 0) {
+          // Tight circular ball orbit around player/defender during 360° Roulette spin
+          const prog = 1 - o.skillMoveTimer / o.skillMoveDuration;
+          const orbitAngle = o.facing + prog * Math.PI * 2 * o.skillSide;
+          const orbitRadius = 1.18;
+          sim.ball.x = o.x + Math.sin(orbitAngle) * orbitRadius;
+          sim.ball.z = o.z + Math.cos(orbitAngle) * orbitRadius;
+          sim.ball.y = 0.45;
+        } else if (o.skillMoveType === 'elastico' && o.skillMoveTimer > 0 && o.skillMoveDuration > 0) {
+          // Quick lateral left-right ball whip across the boots
+          const prog = 1 - o.skillMoveTimer / o.skillMoveDuration;
+          const fwdX = Math.sin(o.facing);
+          const fwdZ = Math.cos(o.facing);
+          const latX = -fwdZ;
+          const latZ = fwdX;
+          const whip = Math.sin(prog * Math.PI * 2) * o.skillSide * 0.78;
+          sim.ball.x = o.x + fwdX * 1.05 + latX * whip;
+          sim.ball.z = o.z + fwdZ * 1.05 + latZ * whip;
+          sim.ball.y = 0.45;
+        } else {
+          const dribbleDist = 1.05;
+          sim.ball.x = o.x + Math.sin(o.facing) * dribbleDist;
+          sim.ball.z = o.z + Math.cos(o.facing) * dribbleDist;
+          sim.ball.y = 0.45;
+        }
+        sim.ball.vx = o.vx;
+        sim.ball.vz = o.vz;
+        sim.ball.vy = 0;
+
+        // Check if defender tackles/steals from ball carrier (skipped during skill-move dodge invulnerability!)
+        const opponents = o.isUser ? sim.oppTeam : sim.userTeam;
+        if (sim.ball.pickupCooldown <= 0 && o.rouletteTimer <= 0 && o.skillDodgeTimer <= 0) {
+          for (const def of opponents) {
+            const d = Math.hypot(def.x - sim.ball.x, def.z - sim.ball.z);
+            if (d < (def.role === 'GK' ? 2.1 : 1.35)) {
+              sim.ball.owner = def;
+              sim.ball.pickupCooldown = 0.35;
+              sim.ball.lastTouchIsUser = def.isUser;
+              sim.ball.lastTouchName = def.name;
+              if (def.isUser && def.role !== 'GK') {
+                def.switchMomentumTimer = 0.15;
+                syncActivePlayer(def);
+                sim.autoSwitchCooldown = 0.35;
+                sim.passTargetLockTimer = 0;
+                sim.lockedReceiverId = null;
+              } else if (!def.isUser && isOnlineHost && def.role !== 'GK') {
+                const dIdx = sim.oppTeam.indexOf(def);
+                if (dIdx >= 0) sim.awayControlledIndex = dIdx;
+                sim.awayAutoSwitchCooldown = 0.35;
+                sim.awayPassTargetLockTimer = 0;
+                sim.awayLockedReceiverId = null;
+              }
+              setHasPossession(def.isUser);
+              break;
+            }
+          }
+        }
+      } else {
+        // Free ball flight with swept pickup check so fast passes never tunnel past the receiver
+        const prevBallX = sim.ball.x;
+        const prevBallZ = sim.ball.z;
+        sim.ball.x += sim.ball.vx * dt;
+        sim.ball.z += sim.ball.vz * dt;
+        sim.ball.vz += sim.ball.curveZ * dt; // Finesse curve spin!
+        sim.ball.y += sim.ball.vy * dt;
+
+        if (sim.ball.y > 0.45) {
+          sim.ball.vy -= 18 * dt;
+        }
+        if (sim.ball.y <= 0.45) {
+          sim.ball.y = 0.45;
+          if (sim.ball.vy < -1.5) {
+            sim.ball.vy *= -0.45;
+          } else {
+            sim.ball.vy = 0;
+          }
+          sim.ball.vx *= Math.pow(0.48, dt);
+          sim.ball.vz *= Math.pow(0.48, dt);
+          sim.ball.curveZ *= Math.pow(0.25, dt);
+        }
+
+        // Prioritize locked target receiver first, then remaining players
+        const pickupOrder = sim.lockedReceiverId
+          ? [
+              ...allPlayers.filter((pl) => pl.id === sim.lockedReceiverId),
+              ...allPlayers.filter((pl) => pl.id !== sim.lockedReceiverId),
+            ]
+          : allPlayers;
+
+        const segDx = sim.ball.x - prevBallX;
+        const segDz = sim.ball.z - prevBallZ;
+        const segLenSq = segDx * segDx + segDz * segDz;
+
+        // Check loose ball pickup or GK diving save (Catch vs Parry)
+        if (sim.ball.pickupCooldown <= 0) {
+          for (const p of pickupOrder) {
+            if (p.pickupCooldown > 0) continue;
+            const isGK = p.role === 'GK';
+            // Rainbow Flick protection: defenders cannot steal the ball midair over their heads
+            if (sim.rainbowProtectTimer > 0 && !p.isUser && !isGK && sim.ball.y > 1.1) {
+              continue;
+            }
+            // Keep high crosses airborne until y <= 0.85 so striker can execute a header/volley
+            if (sim.crossTargetId && !isGK && p.isUser && sim.ball.y > 0.85) {
+              continue;
+            }
+            const isLockedTarget = p.id === sim.lockedReceiverId;
+            const reach = isGK
+              ? (p.diveTimer > 0 ? 2.65 : 2.15)
+              : isLockedTarget
+                ? 1.1
+                : 1.45;
+            const maxReachY = isGK ? (p.diveTimer > 0 ? 3.1 : 2.55) : 2.4;
+
+            const segT =
+              segLenSq > 1e-6
+                ? THREE.MathUtils.clamp(
+                    ((p.x - prevBallX) * segDx + (p.z - prevBallZ) * segDz) / segLenSq,
+                    0,
+                    1
+                  )
+                : 1;
+            const closestBx = prevBallX + segDx * segT;
+            const closestBz = prevBallZ + segDz * segT;
+            const d = Math.hypot(p.x - closestBx, p.z - closestBz);
+
+            if (d <= reach && sim.ball.y <= maxReachY) {
+              sim.crossTargetId = null;
+              if (isGK) {
+                const shotSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
+                const forwardOut = p.isUser ? 1 : -1;
+
+                // Parry powerful shots away into open play!
+                if (shotSpeed > 25.5) {
+                  sim.ball.owner = null;
+                  sim.ball.pickupCooldown = 0.25;
+                  sim.ball.vx = forwardOut * 14.5;
+                  sim.ball.vz = (sim.ball.z >= 0 ? 1 : -1) * (9 + Math.random() * 5);
+                  sim.ball.vy = 3.6;
+                  sim.ball.curveZ = 0;
+                  sim.ball.lastTouchIsUser = p.isUser;
+                  sim.ball.lastTouchName = p.name;
+                  setChanceBanner('GK PARRY!');
+                  window.setTimeout(() => setChanceBanner(null), 950);
+                  if (!p.isUser && modeRef.current === 'vs_attack') {
+                    sim.goalResetTimer = 0.55;
+                  }
+                  break;
+                }
+
+                // Catch the shot -> hold 1 second then distribute (or reset VSA)
+                sim.ball.owner = p;
+                p.gkHoldTimer = 1.0;
+                sim.ball.pickupCooldown = 0.35;
+                sim.ball.lastTouchIsUser = p.isUser;
+                sim.ball.lastTouchName = p.name;
+                sim.ball.curveZ = 0;
+                setHasPossession(p.isUser);
+                setChanceBanner('SAVED BY KEEPER!');
+                window.setTimeout(() => setChanceBanner(null), 950);
+                break;
+              }
+
+              // Snap the ball cleanly to the receiver's feet
+              sim.ball.owner = p;
+              sim.ball.x = p.x + Math.sin(p.facing) * 1.05;
+              sim.ball.z = p.z + Math.cos(p.facing) * 1.05;
+              sim.ball.y = 0.45;
+              sim.ball.vx = p.vx;
+              sim.ball.vz = p.vz;
+              sim.ball.vy = 0;
+              sim.ball.curveZ = 0;
+              sim.ball.lastTouchIsUser = p.isUser;
+              sim.ball.lastTouchName = p.name;
+              if (p.isUser && p.role !== 'GK') {
+                p.switchMomentumTimer = 0.15;
+                syncActivePlayer(p);
+                sim.passTargetLockTimer = 0;
+                sim.lockedReceiverId = null;
+              } else if (!p.isUser && isOnlineHost && p.role !== 'GK') {
+                const pIdx = sim.oppTeam.indexOf(p);
+                if (pIdx >= 0) sim.awayControlledIndex = pIdx;
+                sim.awayPassTargetLockTimer = 0;
+                sim.awayLockedReceiverId = null;
+              }
+              setHasPossession(p.isUser);
+              break;
+            }
+          }
+        }
+      }
+
+      // 6. Goal Detection & Out-of-Bounds Rules (Sideline Throw-In, Endline Goal Kick / Corner)
+      const halfLen = PITCH_LENGTH / 2 - 1.2; // 50.8
+      const halfWid = PITCH_WIDTH / 2;        // 34
+
+      // Right Endline (Opponent defends right goal, User attacks right goal)
+      if (sim.ball.x >= halfLen) {
+        if (Math.abs(sim.ball.z) <= GOAL_HALF_WIDTH && sim.ball.y <= GOAL_HEIGHT) {
+          triggerGoal(true);
+        } else if (modeRef.current === 'vs_attack') {
+          setupVSAChance();
+        } else if (
+          sim.stoppage.active &&
+          sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
+        ) {
+          // Shot missed out of bounds after added time elapsed -> blow whistle
+          finishHalfOrMatch(sim.stoppage.half);
+          return;
+        } else {
+          if (sim.ball.lastTouchIsUser) {
+            // Attacking team touched last -> Opponent Goal Kick from 6-yard box corner
+            sim.halfStoppageEvents += 1;
+            setupGoalKick(false, sim.ball.z);
+          } else {
+            // Defending team touched last -> User Corner Kick at nearest corner
+            const cornerZ = sim.ball.z >= 0 ? halfWid - 0.8 : -(halfWid - 0.8);
+            triggerSetPiece('CORNER', true, halfLen - 0.8, cornerZ);
+          }
+        }
+      }
+
+      // Left Endline (User defends left goal, Opponent attacks left goal)
+      if (sim.ball.x <= -halfLen) {
+        if (Math.abs(sim.ball.z) <= GOAL_HALF_WIDTH && sim.ball.y <= GOAL_HEIGHT) {
+          triggerGoal(false);
+        } else if (modeRef.current === 'vs_attack') {
+          setupVSAChance();
+        } else if (
+          sim.stoppage.active &&
+          sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
+        ) {
+          // Shot missed out of bounds after added time elapsed -> blow whistle
+          finishHalfOrMatch(sim.stoppage.half);
+          return;
+        } else {
+          if (!sim.ball.lastTouchIsUser) {
+            // Attacking team touched last -> User Manual Goal Kick from 6-yard box corner
+            sim.halfStoppageEvents += 1;
+            setupGoalKick(true, sim.ball.z);
+          } else {
+            // Defending team touched last -> Opponent Corner Kick at nearest corner
+            const cornerZ = sim.ball.z >= 0 ? halfWid - 0.8 : -(halfWid - 0.8);
+            triggerSetPiece('CORNER', false, -halfLen + 0.8, cornerZ);
+          }
+        }
+      }
+
+      // Sidelines (Touchlines along Z = ±halfWid)
+      if (Math.abs(sim.ball.z) >= halfWid) {
+        if (modeRef.current === 'vs_attack') {
+          setupVSAChance();
+        } else if (
+          sim.stoppage.active &&
+          sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes
+        ) {
+          finishHalfOrMatch(sim.stoppage.half);
+          return;
+        } else {
+          const spotX = THREE.MathUtils.clamp(sim.ball.x, -halfLen + 2, halfLen - 2);
+          const spotZ = Math.sign(sim.ball.z) * (halfWid - 0.5);
+          // Throw-In awarded to team opposite lastTouchIsUser
+          triggerSetPiece('THROW-IN', !sim.ball.lastTouchIsUser, spotX, spotZ);
+        }
+      }
+
+      // Stoppage Time Advantage resolution check in real time (whistle on save or clearance past midfield)
+      if (
+        modeRef.current !== 'vs_attack' &&
+        sim.stoppage.active &&
+        sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes &&
+        sim.goalResetTimer <= 0
+      ) {
+        if (sim.ball.owner) {
+          const inAttThird = sim.ball.owner.isUser
+            ? sim.ball.x > halfLen * 0.6
+            : sim.ball.x < -halfLen * 0.6;
+          if (inAttThird) {
+            sim.stoppage.defendingHoldTimer = 0;
+          } else {
+            sim.stoppage.defendingHoldTimer += dt;
+          }
+        } else {
+          sim.stoppage.defendingHoldTimer = 0;
+        }
+
+        if (!isAttackingAdvantageActive()) {
+          finishHalfOrMatch(sim.stoppage.half);
+          return;
+        } else if (!sim.stoppage.inAdvantage) {
+          sim.stoppage.inAdvantage = true;
+          setStoppageHud({
+            active: true,
+            baseMinute: sim.stoppage.baseMinute,
+            addedMinutes: sim.stoppage.addedMinutes,
+            extraMinute: sim.stoppage.extraElapsed,
+            inAdvantage: true,
+          });
+        }
+      }
+
+      // VSA safety: if turn drags past 12s or ball goes behind midfield
+      if (modeRef.current === 'vs_attack') {
+        sim.vsaTurnIdleTimer += dt;
+        if (sim.vsaTurnIdleTimer > 12 || sim.ball.x < -16) {
+          setupVSAChance();
+        }
+      }
+
+      // Sync ball mesh position & spin
+      ballMesh.position.set(sim.ball.x, sim.ball.y - 0.45, sim.ball.z);
+      const ballMeshSphere = ballMesh.children[0];
+      if (ballMeshSphere) {
+        ballMeshSphere.rotation.z -= sim.ball.vx * dt * 0.8;
+        ballMeshSphere.rotation.x += sim.ball.vz * dt * 0.8;
+      }
+
+      // Sync Power Shot Glowing Trail
+      if (sim.powerTrailTimer > 0 && sim.ball.owner === null) {
+        if (lastTrailTimer <= 0) {
+          for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
+            trailHistory[i].x = sim.ball.x;
+            trailHistory[i].y = sim.ball.y;
+            trailHistory[i].z = sim.ball.z;
+          }
+        } else {
+          for (let i = POWER_TRAIL_COUNT - 1; i > 0; i--) {
+            trailHistory[i].x = trailHistory[i - 1].x;
+            trailHistory[i].y = trailHistory[i - 1].y;
+            trailHistory[i].z = trailHistory[i - 1].z;
+          }
+          trailHistory[0].x = sim.ball.x;
+          trailHistory[0].y = sim.ball.y;
+          trailHistory[0].z = sim.ball.z;
+        }
+        const fade = Math.min(1, sim.powerTrailTimer / 0.35);
+        powerAuraMesh.visible = true;
+        powerAuraMesh.position.set(sim.ball.x, sim.ball.y, sim.ball.z);
+        auraMat.opacity = 0.55 * fade;
+
+        powerTrailGroup.visible = true;
+        for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
+          const frac = 1 - i / POWER_TRAIL_COUNT;
+          const pt = trailHistory[i];
+          trailMeshes[i].position.set(pt.x, pt.y, pt.z);
+          trailMeshes[i].scale.setScalar(Math.max(0.2, frac * 1.05));
+          trailMats[i].opacity = 0.72 * frac * fade;
+        }
+      } else {
+        sim.powerTrailTimer = 0;
+        powerAuraMesh.visible = false;
+        powerTrailGroup.visible = false;
+      }
+      lastTrailTimer = sim.powerTrailTimer;
+
+      // 7. Smooth Tele Broadcast Camera Tracking (ball + active player + velocity look-ahead)
+      updateBroadcastCamera(dt, controlled);
+    };
+
+    const tick = () => {
+      if (disposed) return;
+      const dt = Math.min(clock.getDelta(), 0.05);
+      stepSimulation(dt);
+      renderer.render(scene, camera);
+
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    function afterDraw(cb: () => void) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    }
+
+    let hostSyncSeq = 0;
+    const hostBroadcastInterval = isOnlineHost && onlineConfig
+      ? window.setInterval(() => {
+          if (disposed || pausedRef.current || endedRef.current) return;
+          hostSyncSeq += 1;
+          void publishHostState(onlineConfig.roomId, buildHostNetState(hostSyncSeq));
+        }, 75)
+      : null;
+
+    let unsubGuestInput: (() => void) | null = null;
+    if (isOnlineHost && onlineConfig) {
+      unsubGuestInput = subscribeGuestInput(onlineConfig.roomId, (gi) => {
+        if (gi) {
+          guestInputRef.current = gi;
+        }
+      });
+    }
+
+    let unsubHostState: (() => void) | null = null;
+    if (isOnlineGuest && onlineConfig) {
+      unsubHostState = subscribeHostState(onlineConfig.roomId, (st) => {
+        if (!st) return;
+        netStateTargetRef.current = st;
+        scoreRef.current = { user: st.score.home, opp: st.score.away };
+        setScore({ user: st.score.home, opp: st.score.away });
+        matchTimeRef.current = st.clock;
+        setMatchTime(st.clock);
+        setStoppageHud(st.stoppage ?? null);
+        setGoalBanner(st.goalBanner ? { scorer: st.goalBanner.scorer, isUser: st.goalBanner.isHome } : null);
+        if (!st.phaseTitle) {
+          setPhasePrompt(null);
+        } else if (st.phaseTitle === 'OPPONENT KICKOFF' || st.phaseTitle === '2ND HALF · OPPONENT KICKOFF') {
+          setPhasePrompt({
+            title: st.phaseTitle === '2ND HALF · OPPONENT KICKOFF' ? '2ND HALF · YOUR KICKOFF' : 'YOUR KICKOFF',
+            subtitle: 'Press Pass or Cross to kick off',
+          });
+        } else if (st.phaseTitle === 'PRESS PASS TO KICK OFF' || st.phaseTitle === '2ND HALF KICKOFF') {
+          setPhasePrompt({
+            title: st.phaseTitle === '2ND HALF KICKOFF' ? '2ND HALF · OPPONENT KICKOFF' : 'OPPONENT KICKOFF',
+            subtitle: 'Defend the restart',
+          });
+        } else if (st.phaseTitle === 'GOAL KICK') {
+          setPhasePrompt({
+            title: 'OPPONENT GOAL KICK',
+            subtitle: 'Defending restart...',
+          });
+        } else {
+          setPhasePrompt({ title: st.phaseTitle, subtitle: st.phaseSubtitle || undefined });
+        }
+        setHasPossession(Boolean(st.ball.ownerId?.startsWith('o_')));
+
+        if (st.matchPhase === 'ENDED' && !endedRef.current) {
+          endedRef.current = true;
+          const guestGoals = st.score.away;
+          const homeGoals = st.score.home;
+          const won = guestGoals > homeGoals;
+          setMatchResult({ userScore: guestGoals, oppScore: homeGoals, won });
+          setMatchState('ended');
+          callbacksRef.current.onFinishMatch(guestGoals, homeGoals, won);
+        }
+      });
+    }
+
+    if (isSoftwareGl) {
+      tick();
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      clearInterval(clockInterval);
+      if (hostBroadcastInterval !== null) clearInterval(hostBroadcastInterval);
+      unsubGuestInput?.();
+      unsubHostState?.();
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      sim.userTeam.forEach((p) => p.rig.dispose());
+      sim.oppTeam.forEach((p) => p.rig.dispose());
+      trailGeo.dispose();
+      auraGeo.dispose();
+      auraMat.dispose();
+      trailMats.forEach((m) => m.dispose());
+      aimArrow.dispose();
+      targetRing.dispose();
+      stadium.dispose();
+      envRT.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  // Online H2H Presence, Disconnect Detection & 15s Reconnect Grace Countdown
+  useEffect(() => {
+    if (!onlineConfig) return;
+    const cancelPresence = attachRoomPresence(onlineConfig.roomId, onlineConfig.role);
+
+    const unsubRoom = subscribeMatchRoom(onlineConfig.roomId, (room) => {
+      if (endedRef.current) return;
+      const oppConnected = room
+        ? onlineConfig.role === 'host'
+          ? room.awayConnected
+          : room.homeConnected
+        : false;
+
+      if (!oppConnected) {
+        if (!disconnectPausedRef.current) {
+          disconnectPausedRef.current = true;
+          pausedRef.current = true;
+          setReconnectCountdown(15);
+        }
+      } else if (disconnectPausedRef.current) {
+        disconnectPausedRef.current = false;
+        pausedRef.current = manualPauseRef.current;
+        setReconnectCountdown(null);
+      }
+    });
+
+    return () => {
+      cancelPresence();
+      unsubRoom();
+    };
+  }, [onlineConfig]);
+
+  useEffect(() => {
+    if (reconnectCountdown === null || !onlineConfig || endedRef.current) return;
+
+    if (reconnectCountdown <= 0) {
+      const myScore = onlineConfig.role === 'host' ? scoreRef.current.user : scoreRef.current.opp;
+      const oppScore = onlineConfig.role === 'host' ? scoreRef.current.opp : scoreRef.current.user;
+      const keepHigherLead = myScore > oppScore && myScore >= 3;
+      const finalUser = keepHigherLead ? myScore : 3;
+      const finalOpp = keepHigherLead ? oppScore : 0;
+
+      endedRef.current = true;
+      disconnectPausedRef.current = false;
+      pausedRef.current = false;
+      setReconnectCountdown(null);
+      setForfeitVictory(true);
+      setMatchResult({ userScore: finalUser, oppScore: finalOpp, won: true });
+      setMatchState('ended');
+      callbacksRef.current.onFinishMatch(finalUser, finalOpp, true);
+      void wipeMatchRoom(onlineConfig.roomId);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setReconnectCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [reconnectCountdown, onlineConfig]);
+
+  function findClosestIndex(
+    team: SimPlayer[],
+    bx: number,
+    bz: number,
+    excludeIdx: number,
+    excludeGK = false
+  ): number {
+    let best = -1;
+    let bestDist = Infinity;
+    team.forEach((p, idx) => {
+      if (idx === excludeIdx) return;
+      if (excludeGK && p.role === 'GK') return;
+      const d = Math.hypot(p.x - bx, p.z - bz);
+      if (d < bestDist) {
+        bestDist = d;
+        best = idx;
+      }
+    });
+    if (best === -1) {
+      const fallback = team.findIndex((p) => !excludeGK || p.role !== 'GK');
+      return fallback >= 0 ? fallback : 1;
+    }
+    return best;
+  }
+
+  // Action Handlers (Offense & Defense)
+  const startPassCharge = (
+    isThrough: boolean,
+    isCross = false,
+    pointerId: number | null = null,
+    startY = 0
+  ) => {
+    const sim = simRef.current;
+    sim.passCharge = {
+      active: true,
+      isThrough,
+      isCross,
+      pointerId,
+      startY,
+      charge: 0.3,
+    };
+    setIsCrossAim(isCross);
+    setPassChargeHud({
+      mode: isThrough ? 'through' : isCross ? 'cross' : 'pass',
+      charge: 0.3,
+    });
+  };
+
+  const executeLoftedCross = (
+    passer: SimPlayer,
+    charge: number,
+    customAim?: { x: number; z: number }
+  ) => {
+    const sim = simRef.current;
+    const normCharge = THREE.MathUtils.clamp((charge - 0.3) / 0.7, 0, 1);
+
+    // Pick striker/forward making a central run into the penalty box (exclude passer & GK)
+    let tgt: SimPlayer | null = null;
+    let bestScore = -Infinity;
+    sim.userTeam.forEach((mate) => {
+      if (mate === passer || mate.role === 'GK') return;
+      const roleBonus = mate.role === 'FWD' ? 18 : mate.role === 'MID' ? 6 : 0;
+      const boxBonus = mate.x * 0.45 - Math.abs(mate.z) * 0.35;
+      const distBonus = Math.hypot(mate.x - passer.x, mate.z - passer.z) > 3 ? 4 : -10;
+      const sc = roleBonus + boxBonus + distBonus;
+      if (sc > bestScore) {
+        bestScore = sc;
+        tgt = mate;
+      }
+    });
+
+    const vy = 9.0 + normCharge * 4.2;
+    const disc = Math.max(1, vy * vy - 36);
+    const flightTime = (vy + Math.sqrt(disc)) / 18;
+
+    let destX = passer.x + (customAim ? customAim.x * 24 : 22);
+    let destZ = passer.z + (customAim ? customAim.z * 24 : 0);
+
+    if (tgt) {
+      const targetPlayer = tgt as SimPlayer;
+      const inAttackingHalf = passer.x > 6;
+      const rawLeadX = targetPlayer.x + targetPlayer.vx * flightTime * 0.6 + (inAttackingHalf ? 3.5 : 5);
+      destX = inAttackingHalf
+        ? THREE.MathUtils.clamp(Math.max(rawLeadX, 37), 24, PITCH_LENGTH / 2 - 2.6)
+        : THREE.MathUtils.clamp(rawLeadX, -PITCH_LENGTH / 2 + 2, PITCH_LENGTH / 2 - 2.6);
+      destZ =
+        passer.x > 14 && Math.abs(passer.z) > 8
+          ? THREE.MathUtils.clamp(targetPlayer.z * 0.35, -5.5, 5.5)
+          : THREE.MathUtils.clamp(
+              targetPlayer.z + targetPlayer.vz * flightTime * 0.6,
+              -PITCH_WIDTH / 2 + 2,
+              PITCH_WIDTH / 2 - 2
+            );
+    }
+
+    const dx = destX - sim.ball.x;
+    const dz = destZ - sim.ball.z;
+    const horizDist = Math.max(1, Math.hypot(dx, dz));
+    const speed = horizDist / Math.max(0.45, flightTime);
+
+    sim.ball.owner = null;
+    sim.ball.pickupCooldown = 0.08;
+    passer.pickupCooldown = 0.35;
+    sim.ball.vx = (dx / horizDist) * speed;
+    sim.ball.vz = (dz / horizDist) * speed;
+    sim.ball.vy = vy;
+    sim.ball.curveZ = 0;
+    sim.ball.lastTouchIsUser = true;
+    sim.ball.lastTouchName = passer.name;
+    passer.facing = Math.atan2(dx, dz);
+    passer.rig.kickTimer = 0.3;
+
+    if (tgt) {
+      const targetPlayer = tgt as SimPlayer;
+      targetPlayer.switchMomentumTimer = 0.25;
+      syncActivePlayer(targetPlayer);
+      sim.crossTargetId = targetPlayer.id;
+      sim.crossDestX = destX;
+      sim.crossDestZ = destZ;
+      sim.lockedReceiverId = targetPlayer.id;
+      sim.passTargetLockTimer = flightTime + 0.55;
+      sim.autoSwitchCooldown = 0.4;
+    }
+  };
+
+  const releasePass = () => {
+    const sim = simRef.current;
+    const { active, isThrough, isCross, charge } = sim.passCharge;
+    sim.passCharge = {
+      active: false,
+      isThrough: false,
+      isCross: false,
+      pointerId: null,
+      startY: 0,
+      charge: 0.3,
+    };
+    setIsCrossAim(false);
+    setPassChargeHud({ mode: null, charge: 0 });
+    if (!active) return;
+
+    if (isOnlineGuest) {
+      emitGuestAction({
+        action: isCross ? 'cross' : isThrough ? 'through' : 'pass',
+        charge,
+        triggerAction: true,
+      });
+      return;
+    }
+
+    const normCharge = THREE.MathUtils.clamp((charge - 0.3) / 0.7, 0, 1);
+
+    // 1. Handle Manual Kickoff Wait State (User kicks off on Pass / Cross / Through)
+    if (sim.matchPhase === 'KICKOFF_WAIT') {
+      if (!sim.kickoffState.isUserTeam) return;
+      const kicker =
+        sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+        sim.userTeam[9] ||
+        sim.userTeam[1];
+      if (!kicker) return;
+
+      playWhistleSound();
+      const aim = getAimVector(kicker);
+      let tgt = findBestPassTarget(kicker, aim.x, aim.z, isThrough, charge);
+      if (!tgt) {
+        // Fallback cleanly to closest midfielder/teammate so kickoff always works
+        tgt =
+          sim.userTeam.find((m) => m !== kicker && m.role === 'MID') ||
+          sim.userTeam.find((m) => m !== kicker && m.role !== 'GK') ||
+          null;
+      }
+
+      const passSpeed = isCross ? 28 : 26 + normCharge * 12;
+      let dirX = aim.x;
+      let dirZ = aim.z;
+      if (tgt) {
+        const dx = tgt.x - sim.ball.x;
+        const dz = tgt.z - sim.ball.z;
+        const d = Math.max(0.5, Math.hypot(dx, dz));
+        dirX = dx / d;
+        dirZ = dz / d;
+      }
+
+      sim.ball.owner = null;
+      sim.ball.pickupCooldown = 0.06;
+      kicker.pickupCooldown = 0.35;
+      sim.ball.vx = dirX * passSpeed;
+      sim.ball.vz = dirZ * passSpeed;
+      sim.ball.vy = isCross ? 7.5 : 0.4;
+      sim.ball.curveZ = 0;
+      sim.ball.lastTouchIsUser = true;
+      sim.ball.lastTouchName = kicker.name;
+      kicker.facing = Math.atan2(dirX, dirZ);
+      kicker.rig.kickTimer = 0.28;
+      sim.matchPhase = 'PLAYING';
+      hudSyncRef.current.phaseTitle = null;
+      hudSyncRef.current.phaseSubtitle = null;
+      setPhasePrompt(null);
+
+      if (tgt && tgt.role !== 'GK') {
+        tgt.switchMomentumTimer = 0.25;
+        syncActivePlayer(tgt);
+        sim.passTargetLockTimer = 1.6;
+        sim.lockedReceiverId = tgt.id;
+        sim.autoSwitchCooldown = 0.35;
+      }
+      return;
+    }
+
+    // 2. Handle Manual Goal Kick Wait State (Pass = ground pass to defender; Cross = lofted wing cross)
+    if (sim.matchPhase === 'GOAL_KICK_WAIT') {
+      if (!sim.goalKickState.isUserTeam) return;
+      const gk = sim.userTeam.find((p) => p.role === 'GK') || sim.userTeam[0];
+      if (!gk) return;
+
+      const aimAngle = sim.goalKickState.aimAngle;
+      const aimX = Math.sin(aimAngle);
+      const aimZ = Math.cos(aimAngle);
+      const tgt = findBestPassTarget(gk, aimX, aimZ, isThrough, charge);
+
+      const passSpeed = isCross
+        ? 30 + normCharge * 8
+        : isThrough
+          ? 34 + normCharge * 10
+          : 29 + normCharge * 10;
+
+      let dirX = aimX;
+      let dirZ = aimZ;
+      if (tgt) {
+        const dx = tgt.x - sim.ball.x;
+        const dz = tgt.z - sim.ball.z;
+        const d = Math.max(0.5, Math.hypot(dx, dz));
+        dirX = dx / d;
+        dirZ = dz / d;
+      }
+
+      sim.ball.owner = null;
+      sim.ball.pickupCooldown = 0.08;
+      gk.pickupCooldown = 0.35;
+      sim.ball.vx = dirX * passSpeed;
+      sim.ball.vz = dirZ * passSpeed;
+      sim.ball.vy = isCross ? 10.5 + normCharge * 3.0 : isThrough ? 4.2 : 1.4;
+      sim.ball.curveZ = 0;
+      sim.ball.lastTouchIsUser = true;
+      sim.ball.lastTouchName = gk.name;
+      gk.facing = aimAngle;
+      gk.rig.kickTimer = 0.3;
+      sim.matchPhase = 'PLAYING';
+      hudSyncRef.current.phaseTitle = null;
+      hudSyncRef.current.phaseSubtitle = null;
+      setPhasePrompt(null);
+
+      if (tgt && tgt.role !== 'GK') {
+        tgt.switchMomentumTimer = 0.25;
+        syncActivePlayer(tgt);
+        sim.passTargetLockTimer = 1.8;
+        sim.lockedReceiverId = tgt.id;
+        sim.autoSwitchCooldown = 0.35;
+      }
+      return;
+    }
+
+    const passer =
+      sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+      sim.userTeam[sim.controlledIndex];
+    if (!passer) return;
+
+    // If user tapped Pass quickly during their own outfield set-piece, immediately take it
+    if (
+      sim.setPiece.active &&
+      sim.setPiece.isUserTeam &&
+      sim.setPiece.taker &&
+      sim.setPiece.taker.role !== 'GK'
+    ) {
+      sim.ball.owner = sim.setPiece.taker;
+      sim.setPiece.active = false;
+      setChanceBanner(null);
+      setHasPossession(true);
+    }
+
+    const canOneTouch =
+      sim.ball.owner === null &&
+      Math.hypot(passer.x - sim.ball.x, passer.z - sim.ball.z) < 2.6;
+    if (sim.ball.owner !== passer && !canOneTouch) return;
+
+    const aim = getAimVector(passer);
+
+    if (isCross) {
+      executeLoftedCross(passer, charge, { x: aim.x, z: aim.z });
+      return;
+    }
+
+    const tgt = findBestPassTarget(passer, aim.x, aim.z, isThrough, charge);
+
+    // Tap = crisp short ground pass, hold = driven/long pass (scales slightly with passer passing stat)
+    const passingFactor = 0.94 + ((passer.passing ?? 88) - 88) * 0.004;
+    const minPassSpeed = (isThrough ? 30 : 27) * passingFactor;
+    const maxPassSpeed = (isThrough ? 56 : 50) * passingFactor;
+    const passSpeed = THREE.MathUtils.lerp(minPassSpeed, maxPassSpeed, normCharge);
+
+    let dirX = aim.x;
+    let dirZ = aim.z;
+    if (tgt) {
+      const targetDist = Math.hypot(tgt.x - sim.ball.x, tgt.z - sim.ball.z);
+      const travelTime = targetDist / passSpeed;
+      let leadX = tgt.x + tgt.vx * travelTime * 0.6;
+      let leadZ = tgt.z + tgt.vz * travelTime * 0.6;
+      if (isThrough) {
+        const throughSpace = 3.5 + normCharge * 7.0;
+        leadX += aim.x * throughSpace;
+        leadZ += aim.z * throughSpace * 0.7;
+      }
+      leadX = THREE.MathUtils.clamp(leadX, -PITCH_LENGTH / 2 + 1.5, PITCH_LENGTH / 2 - 1.5);
+      leadZ = THREE.MathUtils.clamp(leadZ, -PITCH_WIDTH / 2 + 1.5, PITCH_WIDTH / 2 - 1.5);
+      const dx = leadX - sim.ball.x;
+      const dz = leadZ - sim.ball.z;
+      const dist = Math.max(0.5, Math.hypot(dx, dz));
+      dirX = dx / dist;
+      dirZ = dz / dist;
+    }
+
+    // Zero self-re-catch: immediately clear ball.owner and apply 0.35s passer pickup cooldown
+    sim.ball.owner = null;
+    sim.ball.pickupCooldown = 0.04;
+    passer.pickupCooldown = 0.35;
+    sim.crossTargetId = null;
+    sim.ball.vx = dirX * passSpeed;
+    sim.ball.vz = dirZ * passSpeed;
+    sim.ball.vy = tgt
+      ? (isThrough ? 2.0 + normCharge * 2.2 : 0.3 + normCharge * 0.6)
+      : (isThrough ? 1.4 + normCharge * 1.4 : 0.18);
+    sim.ball.curveZ = 0;
+    sim.ball.lastTouchIsUser = true;
+    sim.ball.lastTouchName = passer.name;
+    passer.facing = Math.atan2(dirX, dirZ);
+    passer.rig.kickTimer = 0.25;
+
+    // Immediately transfer active control to target receiver if one was locked inside the cone
+    if (tgt && tgt.role !== 'GK') {
+      tgt.switchMomentumTimer = 0.25;
+      syncActivePlayer(tgt);
+      sim.passTargetLockTimer = 1.8;
+      sim.lockedReceiverId = tgt.id;
+      sim.autoSwitchCooldown = 0.35;
+    } else {
+      // Free pass along aim vector: do not snap control to a random player behind passer
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.autoSwitchCooldown = 0.18;
+    }
+  };
+
+  const triggerSkillMove = (type: 'rainbow' | 'elastico' | 'roulette') => {
+    const sim = simRef.current;
+    if (pausedRef.current || endedRef.current) return;
+    if (isOnlineGuest) {
+      if (sim.skillCooldown <= 0) {
+        sim.skillCooldown = 1.5;
+        emitGuestAction({ skill: type, triggerSkill: true });
+      }
+      return;
+    }
+    if (sim.matchPhase !== 'PLAYING') return;
+    if (sim.skillCooldown > 0) return;
+
+    const p =
+      sim.userTeam.find((pl) => pl.id === activePlayerIdRef.current) ||
+      sim.userTeam[sim.controlledIndex];
+    if (!p || p.role === 'GK') return;
+
+    const distToBall = Math.hypot(p.x - sim.ball.x, p.z - sim.ball.z);
+    if (sim.ball.owner !== p) {
+      if (sim.ball.owner === null && distToBall < 2.2 && sim.ball.pickupCooldown <= 0) {
+        sim.ball.owner = p;
+      } else {
+        return;
+      }
+    }
+
+    const aim = getAimVector(p);
+    const dirX = aim.x;
+    const dirZ = aim.z;
+    const latX = -dirZ;
+    const latZ = dirX;
+
+    // Locate nearest oncoming opponent defender to pick the optimal evasion side
+    let nearestDef: SimPlayer | null = null;
+    let nearestDist = Infinity;
+    for (const def of sim.oppTeam) {
+      if (def.role === 'GK') continue;
+      const d = Math.hypot(def.x - p.x, def.z - p.z);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestDef = def;
+      }
+    }
+
+    let openSide = 1;
+    if (nearestDef) {
+      const defLatDot = (nearestDef.x - p.x) * latX + (nearestDef.z - p.z) * latZ;
+      // Pick side so final cut/orbit goes away from defender
+      openSide = defLatDot >= 0 ? 1 : -1;
+    }
+
+    sim.skillCooldown = 1.5;
+    p.skillMoveType = type;
+    p.skillDirX = dirX;
+    p.skillDirZ = dirZ;
+    p.skillSide = openSide;
+    p.facing = Math.atan2(dirX, dirZ);
+
+    if (type === 'rainbow') {
+      p.skillMoveDuration = 0.54;
+      p.skillMoveTimer = 0.54;
+      p.skillDodgeTimer = 0.72;
+      sim.rainbowProtectTimer = 0.5;
+      // Flick ball upward in a high vy arc over the nearest defender while sprinting forward
+      sim.ball.owner = null;
+      sim.ball.pickupCooldown = 0.1;
+      p.pickupCooldown = 0.34;
+      sim.ball.vx = dirX * 14.5;
+      sim.ball.vz = dirZ * 14.5;
+      sim.ball.vy = 8.8;
+      sim.ball.curveZ = 0;
+      sim.ball.lastTouchIsUser = true;
+      sim.ball.lastTouchName = p.name;
+      sim.lockedReceiverId = p.id;
+      sim.passTargetLockTimer = 0.72;
+      p.rig.kickTimer = 0.25;
+      setChanceBanner('RAINBOW FLICK!');
+      window.setTimeout(() => setChanceBanner(null), 850);
+    } else if (type === 'elastico') {
+      p.skillMoveDuration = 0.44;
+      p.skillMoveTimer = 0.44;
+      p.skillDodgeTimer = 0.65;
+      p.vx = dirX * 8 + latX * openSide * 15;
+      p.vz = dirZ * 8 + latZ * openSide * 15;
+      setChanceBanner('ELASTICO!');
+      window.setTimeout(() => setChanceBanner(null), 850);
+    } else {
+      // Roulette: 360° mesh spin with tight circular ball orbit around defender
+      p.skillMoveDuration = 0.55;
+      p.skillMoveTimer = 0.55;
+      p.rouletteTimer = 0.55;
+      p.skillDodgeTimer = 0.7;
+      setChanceBanner('ROULETTE!');
+      window.setTimeout(() => setChanceBanner(null), 850);
+    }
+  };
+
+  const executeShot = (
+    shooter: SimPlayer,
+    charge: number,
+    modifier: 'normal' | 'finesse' | 'power' | 'chip',
+    isAirborneOverride?: boolean
+  ) => {
+    const sim = simRef.current;
+    const distToBall = Math.hypot(shooter.x - sim.ball.x, shooter.z - sim.ball.z);
+    const isAirborneFinish =
+      isAirborneOverride ??
+      (sim.ball.owner === null &&
+        sim.ball.y > 0.8 &&
+        sim.ball.y <= 3.3 &&
+        distToBall < 4.5);
+
+    if (sim.ball.owner !== shooter && !isAirborneFinish) return;
+
+    const isHeader = isAirborneFinish && sim.ball.y > 1.35;
+    const aim = getAimVector(shooter);
+    const ovrFactor = 0.92 + (shooter.ovr - 115) * 0.025;
+    const shootingFactor = 0.94 + ((shooter.shooting ?? 90) - 90) * 0.005;
+    const basePower = (24 + charge * 19) * ovrFactor * shootingFactor;
+    const targetX = PITCH_LENGTH / 2 - 1;
+
+    let cornerZ =
+      Math.abs(aim.z) > 0.12
+        ? THREE.MathUtils.clamp(shooter.z + aim.z * 14, -GOAL_HALF_WIDTH * 0.82, GOAL_HALF_WIDTH * 0.82)
+        : shooter.z > 0
+          ? -GOAL_HALF_WIDTH * 0.58
+          : GOAL_HALF_WIDTH * 0.58;
+
+    let power = isAirborneFinish ? basePower * 1.1 : basePower;
+    let vy = isAirborneFinish
+      ? (isHeader ? 1.5 + charge * 2.0 : 2.6 + charge * 2.8)
+      : 2.6 + charge * 3.8;
+    let curveZ = 0;
+
+    if (modifier === 'finesse') {
+      // Continuous lateral Magnus curve bending toward the far post
+      const farPostSign = shooter.z >= 0 ? -1 : 1;
+      const farPostZ = farPostSign * GOAL_HALF_WIDTH * 0.8;
+      const distToGoal = Math.max(4, Math.hypot(targetX - sim.ball.x, farPostZ - sim.ball.z));
+      const finesseCurve = farPostSign * (19 + charge * 9);
+      const estFlightT = distToGoal / Math.max(18, power * 0.95);
+      // Pre-aim slightly inside/wide so continuous Magnus acceleration curls inside the far post
+      cornerZ = THREE.MathUtils.clamp(
+        farPostZ - 0.5 * finesseCurve * estFlightT * estFlightT * 0.72,
+        -GOAL_HALF_WIDTH * 1.65,
+        GOAL_HALF_WIDTH * 1.65
+      );
+      curveZ = finesseCurve;
+      power *= 0.96;
+      vy = isAirborneFinish ? vy : 3.2 + charge * 3.4;
+      setChanceBanner('FINESSE SHOT!');
+      window.setTimeout(() => setChanceBanner(null), 900);
+    } else if (modifier === 'power') {
+      // 1.6x high-velocity flat shot with glowing trail
+      power = basePower * 1.6;
+      vy = 0.95 + charge * 1.15;
+      sim.powerTrailTimer = 1.35;
+      setChanceBanner('POWER SHOT!');
+      window.setTimeout(() => setChanceBanner(null), 950);
+    } else if (modifier === 'chip') {
+      // High vertical lob arc with reduced forward speed to loop over a rushing GK
+      const dxGoal = targetX - sim.ball.x;
+      const dzGoal = cornerZ - sim.ball.z;
+      const distGoal = Math.max(4, Math.hypot(dxGoal, dzGoal));
+      const chipSpeed = THREE.MathUtils.clamp(basePower * 0.48, 12.5, 22.5);
+      const flightT = THREE.MathUtils.clamp(distGoal / chipSpeed, 0.72, 1.32);
+      power = distGoal / flightT;
+      // Solve y(flightT) = 1.8m (safely under 3.2m crossbar) with gravity 18 while peaking ~3m over GK
+      vy = THREE.MathUtils.clamp(1.35 / flightT + 9 * flightT, 8.8, 13.6);
+      setChanceBanner('CHIP SHOT!');
+      window.setTimeout(() => setChanceBanner(null), 900);
+    } else if (isAirborneFinish) {
+      setChanceBanner(isHeader ? 'HEADER!' : 'VOLLEY!');
+      window.setTimeout(() => setChanceBanner(null), 900);
+    }
+
+    const dx = targetX - sim.ball.x;
+    const dz = cornerZ - sim.ball.z;
+    const dist = Math.max(1, Math.hypot(dx, dz));
+
+    sim.ball.owner = null;
+    sim.ball.pickupCooldown = 0.3;
+    shooter.pickupCooldown = 0.3;
+    sim.crossTargetId = null;
+    sim.passTargetLockTimer = 0;
+    sim.lockedReceiverId = null;
+    sim.ball.vx = (dx / dist) * power;
+    sim.ball.vz = (dz / dist) * power;
+    sim.ball.vy = vy;
+    sim.ball.curveZ = curveZ;
+    sim.ball.lastTouchIsUser = true;
+    sim.ball.lastTouchName = shooter.name;
+    shooter.facing = Math.atan2(dx, dz);
+    shooter.rig.kickTimer = 0.3;
+    setHasPossession(false);
+  };
+
+  const startPowerShotWindup = (charge: number): boolean => {
+    const sim = simRef.current;
+    if (pausedRef.current || endedRef.current || sim.matchPhase !== 'PLAYING') return false;
+    if (sim.powerShotWindup.active) return true;
+
+    if (
+      sim.setPiece.active &&
+      sim.setPiece.isUserTeam &&
+      sim.setPiece.taker &&
+      sim.setPiece.taker.role !== 'GK'
+    ) {
+      sim.ball.owner = sim.setPiece.taker;
+      sim.setPiece.active = false;
+      setChanceBanner(null);
+      setHasPossession(true);
+    }
+
+    const shooter =
+      sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+      sim.userTeam[sim.controlledIndex];
+    if (!shooter) return false;
+
+    const distToBall = Math.hypot(shooter.x - sim.ball.x, shooter.z - sim.ball.z);
+    const isAirborneFinish =
+      sim.ball.owner === null &&
+      sim.ball.y > 0.8 &&
+      sim.ball.y <= 3.3 &&
+      distToBall < 4.5;
+
+    if (sim.ball.owner !== shooter && !isAirborneFinish) return false;
+
+    sim.powerShotWindup = {
+      active: true,
+      timer: 0.35,
+      duration: 0.35,
+      shooterId: shooter.id,
+      charge: Math.max(charge, 0.85),
+      isAirborne: isAirborneFinish,
+    };
+    setShotModAim('power');
+    setChanceBanner('POWER WIND-UP!');
+    window.setTimeout(() => setChanceBanner(null), 500);
+    return true;
+  };
+
+  const releaseShoot = (modifierInput: boolean | 'normal' | 'finesse' | 'power' | 'chip' = 'normal') => {
+    const sim = simRef.current;
+    const modifier: 'normal' | 'finesse' | 'power' | 'chip' =
+      typeof modifierInput === 'boolean' ? (modifierInput ? 'finesse' : 'normal') : modifierInput;
+
+    const shooter =
+      sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+      sim.userTeam[sim.controlledIndex];
+    const charge = sim.shootTouch.charge;
+    sim.shootTouch.active = false;
+    sim.shootTouch.pointerId = null;
+    setShootCharge(0);
+    setShotModAim('normal');
+
+    // If 0.35s Power Shot zoom wind-up is already running, let it finish and auto-fire!
+    if (sim.powerShotWindup.active) {
+      return;
+    }
+
+    if (isOnlineGuest) {
+      emitGuestAction({
+        action: 'shoot',
+        charge: Math.max(charge, modifier === 'power' ? 0.85 : 0.3),
+        shotType: modifier,
+        triggerAction: true,
+      });
+      return;
+    }
+
+    // Goal Kick long clearance when Shoot is pressed during GOAL_KICK_WAIT
+    if (sim.matchPhase === 'GOAL_KICK_WAIT') {
+      if (!sim.goalKickState.isUserTeam) return;
+      const gk = sim.userTeam.find((p) => p.role === 'GK') || sim.userTeam[0];
+      if (!gk) return;
+      const aimAngle = sim.goalKickState.aimAngle;
+      const dirX = Math.sin(aimAngle);
+      const dirZ = Math.cos(aimAngle);
+      const clearSpeed = 37 + charge * 11;
+
+      sim.ball.owner = null;
+      sim.ball.pickupCooldown = 0.08;
+      gk.pickupCooldown = 0.35;
+      sim.ball.vx = dirX * clearSpeed;
+      sim.ball.vz = dirZ * clearSpeed;
+      sim.ball.vy = 11.2 + charge * 3.8;
+      sim.ball.curveZ = 0;
+      sim.ball.lastTouchIsUser = true;
+      sim.ball.lastTouchName = gk.name;
+      gk.facing = aimAngle;
+      gk.rig.kickTimer = 0.32;
+      sim.matchPhase = 'PLAYING';
+      sim.autoSwitchCooldown = 0.25;
+      hudSyncRef.current.phaseTitle = null;
+      hudSyncRef.current.phaseSubtitle = null;
+      setPhasePrompt(null);
+      return;
+    }
+
+    if (sim.matchPhase === 'KICKOFF_WAIT') return;
+
+    if (
+      sim.setPiece.active &&
+      sim.setPiece.isUserTeam &&
+      sim.setPiece.taker &&
+      sim.setPiece.taker.role !== 'GK'
+    ) {
+      sim.ball.owner = sim.setPiece.taker;
+      sim.setPiece.active = false;
+      setChanceBanner(null);
+      setHasPossession(true);
+    }
+
+    if (!shooter) return;
+
+    // Power Shot if triggered via Swipe Right or X key
+    if (modifier === 'power') {
+      startPowerShotWindup(Math.max(charge, 0.85));
+      return;
+    }
+
+    executeShot(shooter, charge, modifier);
+  };
+
+  const handleSprintTap = () => {
+    const sim = simRef.current;
+    const now = performance.now();
+    sim.sprintHeld = true;
+    if (now - sim.lastSprintTap < 300) {
+      // Double-tap triggers Roulette Skill Move (subject to 1.5s cooldown)
+      triggerSkillMove('roulette');
+    }
+    sim.lastSprintTap = now;
+  };
+
+  const handleSwitchDefender = () => {
+    if (isOnlineGuest) {
+      emitGuestAction({ action: 'switch', triggerAction: true });
+      return;
+    }
+    const sim = simRef.current;
+    const curIdx = sim.userTeam.findIndex((p) => p.id === activePlayerIdRef.current);
+    const predX = sim.ball.x + sim.ball.vx * 0.25;
+    const predZ = sim.ball.z + sim.ball.vz * 0.25;
+    const closestIdx = findClosestIndex(
+      sim.userTeam,
+      predX,
+      predZ,
+      curIdx >= 0 ? curIdx : sim.controlledIndex,
+      true
+    );
+    const candidate = sim.userTeam[closestIdx];
+    if (candidate) {
+      candidate.switchMomentumTimer = 0.2;
+      syncActivePlayer(candidate);
+    }
+    sim.autoSwitchCooldown = 0.55;
+    sim.passTargetLockTimer = 0;
+    sim.lockedReceiverId = null;
+  };
+
+  const handleSlideTackle = () => {
+    if (isOnlineGuest) {
+      emitGuestAction({ action: 'tackle', triggerAction: true });
+      return;
+    }
+    const sim = simRef.current;
+    const p =
+      sim.userTeam.find((pl) => pl.id === activePlayerIdRef.current) ||
+      sim.userTeam[sim.controlledIndex];
+    if (!p) return;
+    p.tackleTimer = 0.35;
+    const dx = sim.ball.x - p.x;
+    const dz = sim.ball.z - p.z;
+    const d = Math.max(0.5, Math.hypot(dx, dz));
+    p.vx = (dx / d) * 20;
+    p.vz = (dz / d) * 20;
+    p.facing = Math.atan2(dx, dz);
+  };
+
+  // Multi-touch Virtual Joystick Handlers
+  const onJoystickStart = (e: React.TouchEvent | React.MouseEvent) => {
+    const sim = simRef.current;
+    if ('changedTouches' in e) {
+      const t = e.changedTouches[0];
+      sim.joystick.active = true;
+      sim.joystick.touchId = t.identifier;
+      sim.joystick.startX = t.clientX;
+      sim.joystick.startY = t.clientY;
+    } else {
+      sim.joystick.active = true;
+      sim.joystick.startX = e.clientX;
+      sim.joystick.startY = e.clientY;
+    }
+    setJoystickVisual({ active: true, dx: 0, dy: 0 });
+  };
+
+  const onJoystickMove = (e: React.TouchEvent | React.MouseEvent) => {
+    const sim = simRef.current;
+    if (!sim.joystick.active) return;
+
+    let clientX = 0;
+    let clientY = 0;
+    if ('touches' in e) {
+      let found: React.Touch | undefined;
+      for (let i = 0; i < e.touches.length; i++) {
+        if (e.touches[i].identifier === sim.joystick.touchId) {
+          found = e.touches[i];
+          break;
+        }
+      }
+      if (!found) return;
+      clientX = found.clientX;
+      clientY = found.clientY;
+    } else {
+      clientX = e.clientX;
+      clientY = e.clientY;
+    }
+
+    const rawDx = clientX - sim.joystick.startX;
+    const rawDy = clientY - sim.joystick.startY;
+    const maxR = 46;
+    const dist = Math.hypot(rawDx, rawDy);
+    const clamped = Math.min(maxR, dist);
+    const angle = Math.atan2(rawDy, rawDx);
+
+    const dx = Math.cos(angle) * clamped;
+    const dy = Math.sin(angle) * clamped;
+
+    sim.joystick.dirX = dist > 4 ? Math.cos(angle) : 0;
+    sim.joystick.dirZ = dist > 4 ? Math.sin(angle) : 0;
+    sim.joystick.power = clamped / maxR;
+    setJoystickVisual({ active: true, dx, dy });
+  };
+
+  const onJoystickEnd = (e: React.TouchEvent | React.MouseEvent) => {
+    const sim = simRef.current;
+    if ('changedTouches' in e) {
+      let endedOurs = false;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === sim.joystick.touchId) {
+          endedOurs = true;
+          break;
+        }
+      }
+      if (!endedOurs) return;
+    }
+    sim.joystick.active = false;
+    sim.joystick.touchId = null;
+    sim.joystick.dirX = 0;
+    sim.joystick.dirZ = 0;
+    sim.joystick.power = 0;
+    setJoystickVisual({ active: false, dx: 0, dy: 0 });
+  };
+
+  const performHalftimeSwap = (pitchIdx: number, benchIdx: number) => {
+    if (subsRemaining <= 0) return;
+    const pitchPlayer = halftimePitch[pitchIdx];
+    const benchPlayer = halftimeBench[benchIdx];
+    if (!pitchPlayer || !benchPlayer || benchPlayer.subbedOff) return;
+
+    const nextPitch = [...halftimePitch];
+    const nextBench = [...halftimeBench];
+
+    nextPitch[pitchIdx] = {
+      ...pitchPlayer,
+      name: benchPlayer.name,
+      position: benchPlayer.position,
+      ovr: benchPlayer.ovr,
+      pace: benchPlayer.pace,
+      shooting: benchPlayer.shooting,
+      passing: benchPlayer.passing,
+      stamina: 100,
+      subbedIn: true,
+    };
+
+    nextBench[benchIdx] = {
+      key: `suboff_${pitchPlayer.simId}_${Date.now()}`,
+      name: pitchPlayer.name,
+      position: pitchPlayer.position,
+      role: pitchPlayer.role,
+      ovr: pitchPlayer.ovr,
+      pace: pitchPlayer.pace,
+      shooting: pitchPlayer.shooting,
+      passing: pitchPlayer.passing,
+      stamina: pitchPlayer.stamina,
+      subbedOff: true,
+    };
+
+    setHalftimePitch(nextPitch);
+    setHalftimeBench(nextBench);
+    setSubsRemaining((prev) => Math.max(0, prev - 1));
+    setSelectedPitchIdx(null);
+    setSelectedBenchIdx(null);
+  };
+
+  const handleSelectPitchInHalftime = (idx: number) => {
+    if (subsRemaining <= 0) {
+      setSelectedPitchIdx(null);
+      return;
+    }
+    if (selectedBenchIdx !== null) {
+      performHalftimeSwap(idx, selectedBenchIdx);
+    } else {
+      setSelectedPitchIdx((prev) => (prev === idx ? null : idx));
+    }
+  };
+
+  const handleSelectBenchInHalftime = (bIdx: number) => {
+    const benchPlayer = halftimeBench[bIdx];
+    if (!benchPlayer || benchPlayer.subbedOff || subsRemaining <= 0) return;
+    if (selectedPitchIdx !== null) {
+      performHalftimeSwap(selectedPitchIdx, bIdx);
+    } else {
+      setSelectedBenchIdx((prev) => (prev === bIdx ? null : bIdx));
+    }
+  };
+
+  const handleStartSecondHalf = () => {
+    const sim = simRef.current;
+
+    // 1. Apply user's halftime substitutions & stats to 3D pitch players
+    halftimePitch.forEach((slotData, i) => {
+      const p = sim.userTeam[i];
+      if (!p) return;
+      const changed = p.name !== slotData.name || p.ovr !== slotData.ovr || slotData.subbedIn;
+      p.name = slotData.name;
+      p.ovr = slotData.ovr;
+      p.pace = slotData.pace;
+      p.shooting = slotData.shooting;
+      p.passing = slotData.passing;
+      p.stamina = slotData.subbedIn ? 100 : Math.min(100, p.stamina + 8);
+      p.isSubbedIn = slotData.subbedIn;
+      if (changed) {
+        updatePlayerRigNameTag(p.rig, p.name, p.ovr, true, p.role === 'GK');
+      }
+    });
+
+    // 2. AI Opponent automatically substitutes 2 of its lowest-stamina outfield players
+    const aiBenchPool: Array<{
+      role: SimPlayer['role'];
+      name: string;
+      ovr: number;
+      pace: number;
+      shooting: number;
+      passing: number;
+    }> = [
+      { role: 'FWD', name: 'Yamal', ovr: 121, pace: 96, shooting: 88, passing: 92 },
+      { role: 'MID', name: 'Wirtz', ovr: 121, pace: 91, shooting: 89, passing: 95 },
+      { role: 'MID', name: 'Valverde', ovr: 120, pace: 96, shooting: 89, passing: 90 },
+      { role: 'FWD', name: 'Saka', ovr: 120, pace: 94, shooting: 89, passing: 91 },
+      { role: 'FWD', name: 'Kane', ovr: 120, pace: 84, shooting: 98, passing: 92 },
+      { role: 'FWD', name: 'Leão', ovr: 120, pace: 98, shooting: 88, passing: 85 },
+      { role: 'DEF', name: 'Rüdiger', ovr: 120, pace: 92, shooting: 50, passing: 78 },
+    ];
+
+    const usedAiSubNames = new Set<string>();
+    const aiSubNames: string[] = [];
+    const fatiguedOpp = sim.oppTeam
+      .filter((opp) => opp.role !== 'GK')
+      .sort((a, b) => a.stamina - b.stamina)
+      .slice(0, 2);
+
+    fatiguedOpp.forEach((opp) => {
+      const candidate =
+        aiBenchPool.find((b) => !usedAiSubNames.has(b.name) && b.role === opp.role) ||
+        aiBenchPool.find((b) => !usedAiSubNames.has(b.name));
+      if (!candidate) return;
+      usedAiSubNames.add(candidate.name);
+      opp.name = candidate.name;
+      opp.ovr = candidate.ovr;
+      opp.pace = candidate.pace;
+      opp.shooting = candidate.shooting;
+      opp.passing = candidate.passing;
+      opp.stamina = 100;
+      opp.isSubbedIn = true;
+      updatePlayerRigNameTag(opp.rig, opp.name, opp.ovr, false, false);
+      aiSubNames.push(candidate.name);
+    });
+
+    // Slight halftime breather for AI players who stayed on
+    sim.oppTeam.forEach((opp) => {
+      if (!opp.isSubbedIn) {
+        opp.stamina = Math.min(100, opp.stamina + 8);
+      }
+    });
+
+    // 3. Reset to 2nd half kickoff positions & enter KICKOFF_WAIT
+    secondHalfKickoffRef.current?.(aiSubNames);
+    pausedRef.current = false;
+    setMatchState('playing');
+  };
+
+  const togglePause = () => {
+    if (matchState === 'ended' || matchState === 'halftime') return;
+    const nextPaused = !manualPauseRef.current;
+    manualPauseRef.current = nextPaused;
+    if (!isOnline) {
+      pausedRef.current = nextPaused;
+    }
+    setMatchState(nextPaused ? 'paused' : 'playing');
+  };
+
+  const handleForfeit = () => {
+    if (endedRef.current) return;
+    endedRef.current = true;
+    pausedRef.current = false;
+    manualPauseRef.current = false;
+    if (onlineConfig) {
+      const field = onlineConfig.role === 'host' ? 'homeConnected' : 'awayConnected';
+      void dbSet(dbRef(db, `matches/${onlineConfig.roomId}/${field}`), false);
+      const myScore = onlineConfig.role === 'host' ? scoreRef.current.user : scoreRef.current.opp;
+      const oppScore = onlineConfig.role === 'host' ? scoreRef.current.opp : scoreRef.current.user;
+      callbacksRef.current.onFinishMatch(myScore, Math.max(oppScore, 3), false);
+    } else {
+      callbacksRef.current.onFinishMatch(scoreRef.current.user, Math.max(scoreRef.current.opp, 3), false);
+    }
+    onExit();
+  };
+
+  const homeLabel = onlineConfig
+    ? onlineConfig.role === 'host'
+      ? `${onlineConfig.localUsername} (YOU)`
+      : onlineConfig.opponentUsername
+    : 'MY CLUB';
+  const awayLabel = onlineConfig
+    ? onlineConfig.role === 'guest'
+      ? `${onlineConfig.localUsername} (YOU)`
+      : onlineConfig.opponentUsername
+    : 'RIVALS AI';
+
+  return (
+    <div className="fixed inset-0 z-50 bg-[#04060b] overflow-hidden select-none touch-none">
+      {/* Isolated WebGL Mount Container */}
+      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Top Broadcast Scoreboard & Timer (No backdrop-blur over WebGL) */}
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#070b14]/95 border border-amber-500/40 px-5 py-1.5 rounded-xl flex items-center gap-5 text-white shadow-2xl">
+        <div className="flex items-center gap-2">
+          <span className="w-2.5 h-2.5 rounded-sm bg-cyan-400" />
+          <span className="text-xs font-black tracking-wider text-cyan-300 uppercase">{homeLabel}</span>
+        </div>
+        <div className="text-lg font-black font-mono tracking-widest text-amber-400 bg-black/70 px-3.5 py-0.5 rounded-lg border border-slate-700">
+          {score.user} - {score.opp}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-black tracking-wider text-red-400 uppercase">{awayLabel}</span>
+          <span className="w-2.5 h-2.5 rounded-sm bg-red-500" />
+        </div>
+        <div className="border-l border-slate-700 pl-4 text-xs font-mono font-black flex items-center gap-2">
+          {mode === 'vs_attack' ? (
+            <span className="text-emerald-400">{matchTime}s VSA</span>
+          ) : stoppageHud?.active ? (
+            <>
+              <span className={stoppageHud.inAdvantage ? 'text-red-400' : 'text-emerald-400'}>
+                {stoppageHud.extraMinute > 0
+                  ? `${stoppageHud.baseMinute}+${stoppageHud.extraMinute}'`
+                  : `${stoppageHud.baseMinute}'`}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 text-[10px] font-black leading-none">
+                +{stoppageHud.addedMinutes}&apos;
+              </span>
+            </>
+          ) : (
+            <span className="text-emerald-400">{matchTime}&apos; / 90&apos;</span>
+          )}
+        </div>
+      </div>
+
+      {/* Top-Right Pause Button */}
+      {matchState !== 'halftime' && matchState !== 'ended' && (
+        <button
+          onClick={togglePause}
+          className="absolute top-3 right-4 z-20 bg-[#070b14]/95 border border-slate-700 hover:border-amber-400 px-3.5 py-2 rounded-xl flex items-center gap-2 text-xs font-black text-slate-200 hover:text-amber-300 shadow-xl transition-colors"
+        >
+          <Pause className="w-4 h-4" />
+          <span>Pause</span>
+        </button>
+      )}
+
+      {/* Phase Prompt Banner (Kickoff / Goal Kick / Halftime) */}
+      {phasePrompt && !goalBanner && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-[#070b14]/95 border border-cyan-400/60 px-6 py-2 rounded-xl shadow-2xl text-center">
+          <p className="text-xs font-black tracking-widest uppercase text-amber-300">
+            {phasePrompt.title}
+          </p>
+          {phasePrompt.subtitle && (
+            <p className="text-[10px] font-semibold text-slate-300 mt-0.5">{phasePrompt.subtitle}</p>
+          )}
+        </div>
+      )}
+
+      {/* VSA Chance Quality Banner */}
+      {chanceBanner && !goalBanner && !phasePrompt && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-amber-500 text-slate-950 font-black px-6 py-1.5 rounded-xl shadow-xl text-xs tracking-widest uppercase flex items-center gap-1.5 border border-amber-200">
+          <Sparkles className="w-4 h-4" /> {chanceBanner}
+        </div>
+      )}
+
+      {/* Goal Celebration Banner */}
+      {goalBanner && (
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-30 bg-[#070b14]/95 border-2 border-amber-400 px-8 py-3 rounded-2xl shadow-2xl text-center">
+          <p className="text-2xl font-black tracking-widest text-amber-400 uppercase">GOAL!</p>
+          <p className="text-xs font-bold text-white mt-0.5">{goalBanner.scorer}</p>
+        </div>
+      )}
+
+      {/* Bottom-Left: 360-degree Virtual Thumbstick */}
+      <div
+        className="absolute bottom-5 left-5 z-20 w-40 h-40 flex items-center justify-center touch-none"
+        onTouchStart={onJoystickStart}
+        onTouchMove={onJoystickMove}
+        onTouchEnd={onJoystickEnd}
+        onTouchCancel={onJoystickEnd}
+        onMouseDown={onJoystickStart}
+        onMouseMove={onJoystickMove}
+        onMouseUp={onJoystickEnd}
+        onMouseLeave={onJoystickEnd}
+      >
+        <div className="w-28 h-28 rounded-full bg-slate-950/60 border-2 border-cyan-400/40 flex items-center justify-center relative">
+          <div
+            style={{
+              transform: `translate(${joystickVisual.dx}px, ${joystickVisual.dy}px)`,
+            }}
+            className={`w-12 h-12 rounded-full border-2 flex items-center justify-center transition-colors ${
+              joystickVisual.active
+                ? 'bg-cyan-400/75 border-white shadow-lg'
+                : 'bg-cyan-500/40 border-cyan-300/70'
+            }`}
+          />
+        </div>
+      </div>
+
+      {/* Bottom-Right: Context-Sensitive Arcade Buttons */}
+      <div className="absolute bottom-6 right-6 z-20 flex flex-col items-end gap-3" data-active-player={activePlayerId}>
+        {/* Power Bar Indicator (Shoot, Pass, Cross, or Through) */}
+        {(shootCharge > 0 || passChargeHud.mode !== null) && (
+          <div className="w-44 bg-slate-950/90 border border-slate-700 rounded-lg p-1.5 flex flex-col gap-1">
+            <div className="flex justify-between text-[9px] font-black uppercase tracking-wider">
+              <span
+                className={
+                  passChargeHud.mode === 'cross'
+                    ? 'text-emerald-400'
+                    : passChargeHud.mode === 'pass'
+                      ? 'text-cyan-400'
+                      : passChargeHud.mode === 'through'
+                        ? 'text-blue-400'
+                        : shotModAim === 'finesse'
+                          ? 'text-amber-400'
+                          : shotModAim === 'power'
+                            ? 'text-orange-400'
+                            : shotModAim === 'chip'
+                              ? 'text-sky-400'
+                              : 'text-red-400'
+                }
+              >
+                {passChargeHud.mode === 'cross'
+                  ? 'CROSS POWER'
+                  : passChargeHud.mode === 'pass'
+                    ? 'PASS POWER'
+                    : passChargeHud.mode === 'through'
+                      ? 'THROUGH POWER'
+                      : shotModAim === 'finesse'
+                        ? 'FINESSE CURVE'
+                        : shotModAim === 'power'
+                          ? 'POWER SHOT'
+                          : shotModAim === 'chip'
+                            ? 'CHIP LOB'
+                            : 'SHOT POWER'}
+              </span>
+              <span className="font-mono text-white">
+                {Math.round(
+                  (passChargeHud.mode !== null ? passChargeHud.charge : shootCharge) * 100
+                )}
+                %
+              </span>
+            </div>
+            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                style={{
+                  width: `${
+                    (passChargeHud.mode !== null ? passChargeHud.charge : shootCharge) * 100
+                  }%`,
+                }}
+                className={`h-full ${
+                  passChargeHud.mode === 'cross'
+                    ? 'bg-emerald-400'
+                    : passChargeHud.mode === 'pass'
+                      ? 'bg-cyan-400'
+                      : passChargeHud.mode === 'through'
+                        ? 'bg-blue-500'
+                        : shotModAim === 'finesse'
+                          ? 'bg-amber-400'
+                          : shotModAim === 'power'
+                            ? 'bg-gradient-to-r from-yellow-300 via-orange-500 to-red-600'
+                            : shotModAim === 'chip'
+                              ? 'bg-sky-400'
+                              : 'bg-gradient-to-r from-amber-400 to-red-500'
+                }`}
+              />
+            </div>
+          </div>
+        )}
+
+        {hasPossession ? (
+          /* OFFENSE BUTTONS */
+          <div className="flex items-end gap-3">
+            {/* SPRINT & SKILL (Swipe ↑ Rainbow [1], → Elastico [2], ← Roulette [3]) */}
+            <button
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore pointer capture errors
+                }
+                handleSprintTap();
+                simRef.current.skillGesture = {
+                  active: true,
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  triggered: false,
+                  preview: 'none',
+                };
+                setSkillGestureAim('none');
+              }}
+              onPointerMove={(e) => {
+                const sg = simRef.current.skillGesture;
+                if (!sg.active || sg.pointerId !== e.pointerId) return;
+                const dx = e.clientX - sg.startX;
+                const dy = sg.startY - e.clientY; // positive = swipe up
+                let move: 'none' | 'rainbow' | 'elastico' | 'roulette' = 'none';
+                if (dy > 24 && Math.abs(dy) >= Math.abs(dx)) {
+                  move = 'rainbow';
+                } else if (dx > 24 && Math.abs(dx) > Math.abs(dy)) {
+                  move = 'elastico';
+                } else if (dx < -24 && Math.abs(dx) > Math.abs(dy)) {
+                  move = 'roulette';
+                }
+                if (sg.preview !== move) {
+                  sg.preview = move;
+                  setSkillGestureAim(move);
+                }
+                if (move !== 'none' && !sg.triggered && simRef.current.skillCooldown <= 0) {
+                  sg.triggered = true;
+                  triggerSkillMove(move);
+                }
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore pointer release errors
+                }
+                const sg = simRef.current.skillGesture;
+                if (sg.active && !sg.triggered && sg.preview !== 'none') {
+                  triggerSkillMove(sg.preview);
+                }
+                simRef.current.sprintHeld = false;
+                simRef.current.skillGesture.active = false;
+                simRef.current.skillGesture.pointerId = null;
+                setSkillGestureAim('none');
+              }}
+              onPointerCancel={() => {
+                simRef.current.sprintHeld = false;
+                simRef.current.skillGesture.active = false;
+                simRef.current.skillGesture.pointerId = null;
+                setSkillGestureAim('none');
+              }}
+              className={`relative w-16 h-16 rounded-full border-2 text-white font-black text-[10px] leading-tight shadow-xl active:scale-95 transition-all flex flex-col items-center justify-center touch-none ${
+                skillGestureAim !== 'none'
+                  ? 'bg-fuchsia-600/95 border-amber-300 ring-2 ring-fuchsia-300/70 scale-105'
+                  : skillCooldownHud > 0
+                    ? 'bg-purple-900/80 border-purple-400/50'
+                    : 'bg-purple-700/85 active:bg-purple-500 border-purple-300'
+              }`}
+            >
+              <svg className="absolute -inset-1 w-[72px] h-[72px] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
+                <circle
+                  cx="36"
+                  cy="36"
+                  r="33"
+                  fill="none"
+                  stroke="rgba(192,132,252,0.22)"
+                  strokeWidth="4"
+                />
+                {skillCooldownHud > 0 && (
+                  <circle
+                    cx="36"
+                    cy="36"
+                    r="33"
+                    fill="none"
+                    stroke="#e879f9"
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 33}
+                    strokeDashoffset={2 * Math.PI * 33 * (1 - skillCooldownHud / 1.5)}
+                  />
+                )}
+              </svg>
+              <span>
+                {skillGestureAim === 'rainbow'
+                  ? 'RAINBOW'
+                  : skillGestureAim === 'elastico'
+                    ? 'ELASTICO'
+                    : skillGestureAim === 'roulette'
+                      ? 'ROULETTE'
+                      : 'SPRINT'}
+              </span>
+              <span className="text-[7px] text-purple-200 font-mono">
+                {skillCooldownHud > 0
+                  ? `${skillCooldownHud.toFixed(1)}s`
+                  : skillGestureAim !== 'none'
+                    ? 'SKILL'
+                    : '↑←→ SKILL'}
+              </span>
+            </button>
+
+            {/* THROUGH (K) with Radial Charge Ring */}
+            <button
+              onTouchStart={(e) => {
+                e.preventDefault();
+                startPassCharge(true, false, e.changedTouches[0]?.identifier ?? null);
+              }}
+              onTouchEnd={(e) => {
+                e.preventDefault();
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onTouchCancel={() => {
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onMouseDown={() => startPassCharge(true, false)}
+              onMouseUp={() => {
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onMouseLeave={() => {
+                if (simRef.current.passCharge.active && simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              className="relative w-16 h-16 rounded-full bg-blue-700/85 active:bg-blue-500 border-2 border-blue-300/80 text-white font-black text-[10px] shadow-xl active:scale-95 transition-transform flex flex-col items-center justify-center"
+            >
+              <svg className="absolute -inset-1 w-[72px] h-[72px] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
+                <circle
+                  cx="36"
+                  cy="36"
+                  r="33"
+                  fill="none"
+                  stroke="rgba(59,130,246,0.22)"
+                  strokeWidth="4"
+                />
+                {passChargeHud.mode === 'through' && (
+                  <circle
+                    cx="36"
+                    cy="36"
+                    r="33"
+                    fill="none"
+                    stroke="#60a5fa"
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 33}
+                    strokeDashoffset={2 * Math.PI * 33 * (1 - passChargeHud.charge)}
+                  />
+                )}
+              </svg>
+              <span>THROUGH</span>
+              <span className="text-[8px] text-blue-200">(K)</span>
+            </button>
+
+            {/* PASS (J) / Swipe-Up CROSS (C/Q) with Pointer Drag & Radial Ring */}
+            <button
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore pointer capture errors
+                }
+                startPassCharge(false, false, e.pointerId, e.clientY);
+              }}
+              onPointerMove={(e) => {
+                const pc = simRef.current.passCharge;
+                if (!pc.active || pc.isThrough || pc.pointerId !== e.pointerId) return;
+                const cross = pc.startY - e.clientY > 25;
+                if (pc.isCross !== cross) {
+                  pc.isCross = cross;
+                  setIsCrossAim(cross);
+                  setPassChargeHud({
+                    mode: cross ? 'cross' : 'pass',
+                    charge: pc.charge,
+                  });
+                }
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore pointer release errors
+                }
+                if (simRef.current.passCharge.active && !simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              onPointerCancel={() => {
+                if (simRef.current.passCharge.active && !simRef.current.passCharge.isThrough) {
+                  releasePass();
+                }
+              }}
+              className={`relative w-16 h-16 rounded-full border-2 text-white font-black text-[11px] shadow-xl active:scale-95 transition-all flex flex-col items-center justify-center touch-none ${
+                isCrossAim || passChargeHud.mode === 'cross'
+                  ? 'bg-emerald-600/95 border-amber-300 ring-2 ring-emerald-300/60 scale-105'
+                  : 'bg-cyan-700/85 active:bg-cyan-500 border-cyan-300/80'
+              }`}
+            >
+              <svg className="absolute -inset-1 w-[72px] h-[72px] -rotate-90 pointer-events-none" viewBox="0 0 72 72">
+                <circle
+                  cx="36"
+                  cy="36"
+                  r="33"
+                  fill="none"
+                  stroke={
+                    isCrossAim || passChargeHud.mode === 'cross'
+                      ? 'rgba(52,211,153,0.35)'
+                      : 'rgba(34,211,238,0.22)'
+                  }
+                  strokeWidth="4"
+                />
+                {(passChargeHud.mode === 'pass' || passChargeHud.mode === 'cross') && (
+                  <circle
+                    cx="36"
+                    cy="36"
+                    r="33"
+                    fill="none"
+                    stroke={passChargeHud.mode === 'cross' ? '#34d399' : '#22d3ee'}
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 33}
+                    strokeDashoffset={2 * Math.PI * 33 * (1 - passChargeHud.charge)}
+                  />
+                )}
+              </svg>
+              <span>{isCrossAim || passChargeHud.mode === 'cross' ? 'CROSS' : 'PASS'}</span>
+              <span
+                className={`text-[7px] ${
+                  isCrossAim || passChargeHud.mode === 'cross'
+                    ? 'text-amber-200'
+                    : 'text-cyan-200'
+                }`}
+              >
+                {isCrossAim || passChargeHud.mode === 'cross' ? '(C/Q) LOFT' : '(J) ↑CROSS'}
+              </span>
+            </button>
+
+            {/* SHOOT (Swipe ↓ Finesse [Z], ↑ Chip [V], → Power Shot [X]) */}
+            <button
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore pointer capture errors
+                }
+                simRef.current.shootTouch = {
+                  active: true,
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  charge: 0.3,
+                  modifier: 'normal',
+                };
+                setShotModAim('normal');
+                setShootCharge(0.3);
+              }}
+              onPointerMove={(e) => {
+                const st = simRef.current.shootTouch;
+                if (!st.active || st.pointerId !== e.pointerId) return;
+                const dx = e.clientX - st.startX;
+                const dy = e.clientY - st.startY;
+                let nextMod: 'normal' | 'finesse' | 'power' | 'chip' = 'normal';
+                if (dx > 25 && Math.abs(dx) > Math.abs(dy)) {
+                  nextMod = 'power';
+                } else if (dy > 24 && Math.abs(dy) >= Math.abs(dx)) {
+                  nextMod = 'finesse';
+                } else if (-dy > 24 && Math.abs(dy) >= Math.abs(dx)) {
+                  nextMod = 'chip';
+                }
+                if (st.modifier !== nextMod) {
+                  st.modifier = nextMod;
+                  setShotModAim(nextMod);
+                }
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore pointer release errors
+                }
+                const st = simRef.current.shootTouch;
+                if (st.active) {
+                  const dx = e.clientX - st.startX;
+                  const dy = e.clientY - st.startY;
+                  let releaseMod = st.modifier;
+                  if (dx > 25 && Math.abs(dx) > Math.abs(dy)) {
+                    releaseMod = 'power';
+                  } else if (dy > 24 && Math.abs(dy) >= Math.abs(dx)) {
+                    releaseMod = 'finesse';
+                  } else if (-dy > 24 && Math.abs(dy) >= Math.abs(dx)) {
+                    releaseMod = 'chip';
+                  }
+                  releaseShoot(releaseMod);
+                }
+              }}
+              onPointerCancel={() => {
+                if (simRef.current.shootTouch.active) {
+                  releaseShoot(simRef.current.shootTouch.modifier);
+                }
+              }}
+              className={`relative w-20 h-20 rounded-full border-2 text-white font-black text-xs shadow-2xl active:scale-95 transition-all flex flex-col items-center justify-center touch-none ${
+                shotModAim === 'finesse'
+                  ? 'bg-amber-600/95 border-yellow-200 ring-2 ring-amber-300/60 scale-105'
+                  : shotModAim === 'chip'
+                    ? 'bg-sky-600/95 border-cyan-200 ring-2 ring-sky-300/60 scale-105'
+                    : shotModAim === 'power'
+                      ? 'bg-orange-600/95 border-yellow-300 ring-2 ring-orange-300/70 scale-105'
+                      : 'bg-red-600/90 active:bg-red-500 border-amber-300'
+              }`}
+            >
+              <svg className="absolute -inset-1.5 w-[92px] h-[92px] -rotate-90 pointer-events-none" viewBox="0 0 92 92">
+                <circle
+                  cx="46"
+                  cy="46"
+                  r="42"
+                  fill="none"
+                  stroke="rgba(251,191,36,0.22)"
+                  strokeWidth="4.5"
+                />
+                {shootCharge > 0 && (
+                  <circle
+                    cx="46"
+                    cy="46"
+                    r="42"
+                    fill="none"
+                    stroke={
+                      shotModAim === 'chip'
+                        ? '#38bdf8'
+                        : shotModAim === 'finesse'
+                          ? '#fbbf24'
+                          : shotModAim === 'power'
+                            ? '#f97316'
+                            : shootCharge > 0.72
+                              ? '#ef4444'
+                              : '#fbbf24'
+                    }
+                    strokeWidth="5"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 42}
+                    strokeDashoffset={2 * Math.PI * 42 * (1 - shootCharge)}
+                  />
+                )}
+              </svg>
+              <span>
+                {shotModAim === 'finesse'
+                  ? 'FINESSE'
+                  : shotModAim === 'chip'
+                    ? 'CHIP'
+                    : shotModAim === 'power'
+                      ? 'POWER'
+                      : 'SHOOT'}
+              </span>
+              <span className="text-[7px] text-amber-200">
+                {shotModAim === 'finesse'
+                  ? '↓ CURVE (Z)'
+                  : shotModAim === 'chip'
+                    ? '↑ LOB (V)'
+                    : shotModAim === 'power'
+                      ? '→ 1.6X (X)'
+                      : '↑CHIP ↓FIN →PWR'}
+              </span>
+            </button>
+          </div>
+        ) : (
+          /* DEFENSE BUTTONS */
+          <div className="flex items-end gap-3">
+            <button
+              onTouchStart={(e) => {
+                e.preventDefault();
+                simRef.current.pressHeld = true;
+              }}
+              onTouchEnd={() => {
+                simRef.current.pressHeld = false;
+              }}
+              onMouseDown={() => {
+                simRef.current.pressHeld = true;
+              }}
+              onMouseUp={() => {
+                simRef.current.pressHeld = false;
+              }}
+              className="w-16 h-16 rounded-full bg-amber-600/85 active:bg-amber-500 border-2 border-amber-300 text-slate-950 font-black text-[11px] shadow-xl active:scale-95 transition-transform flex items-center justify-center"
+            >
+              PRESS
+            </button>
+
+            <button
+              onTouchStart={(e) => {
+                e.preventDefault();
+                handleSwitchDefender();
+              }}
+              onMouseDown={handleSwitchDefender}
+              className="w-16 h-16 rounded-full bg-cyan-600/85 active:bg-cyan-500 border-2 border-cyan-300 text-white font-black text-[11px] shadow-xl active:scale-95 transition-transform flex items-center justify-center"
+            >
+              SWITCH
+            </button>
+
+            <button
+              onTouchStart={(e) => {
+                e.preventDefault();
+                handleSlideTackle();
+              }}
+              onMouseDown={handleSlideTackle}
+              className="w-20 h-20 rounded-full bg-red-700/90 active:bg-red-500 border-2 border-red-300 text-white font-black text-[10px] leading-tight shadow-2xl active:scale-95 transition-transform flex flex-col items-center justify-center"
+            >
+              <span>SLIDE</span>
+              <span>TACKLE</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Halftime Team Management & Substitutions Overlay */}
+      {matchState === 'halftime' && (
+        <div className="absolute inset-0 z-40 bg-[#04060b]/92 flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-cyan-500/40 rounded-2xl p-4 max-w-5xl w-full max-h-[92vh] flex flex-col gap-3 shadow-2xl text-white">
+            {/* Header Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3 shrink-0">
+              <div className="flex items-center gap-3">
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 text-xs font-black uppercase tracking-widest">
+                  HALF TIME · 45&apos;
+                </span>
+                <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 px-3.5 py-1 rounded-xl font-mono text-sm font-black tabular-nums">
+                  <span className="text-cyan-300 text-xs">MY CLUB</span>
+                  <span className="text-amber-400">
+                    {score.user} - {score.opp}
+                  </span>
+                  <span className="text-red-400 text-xs">RIVALS AI</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold flex items-center gap-2 tabular-nums">
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="text-slate-300">Substitutions Remaining:</span>
+                  <span
+                    className={`font-mono font-black ${
+                      subsRemaining > 0 ? 'text-cyan-300' : 'text-amber-400'
+                    }`}
+                  >
+                    {subsRemaining} / 3
+                  </span>
+                </div>
+
+                <button
+                  onClick={handleStartSecondHalf}
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <PlayIcon className="w-4 h-4 fill-slate-950" />
+                  Start 2nd Half
+                </button>
+              </div>
+            </div>
+
+            {/* Instructions */}
+            <div className="text-[11px] text-slate-300 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-1.5 flex items-center justify-between shrink-0">
+              <span>
+                {subsRemaining === 0
+                  ? 'All 3 halftime substitutions used. Click Start 2nd Half to resume play.'
+                  : selectedPitchIdx !== null
+                    ? `Selected ${halftimePitch[selectedPitchIdx]?.name} (${halftimePitch[selectedPitchIdx]?.slotLabel}) — Click a Bench Player on the right to substitute.`
+                    : selectedBenchIdx !== null
+                      ? `Selected ${halftimeBench[selectedBenchIdx]?.name} (${halftimeBench[selectedBenchIdx]?.position}) — Click an Active On-Pitch player on the left to substitute.`
+                      : 'Click a tired On-Pitch XI player on the left and a Bench Player on the right to swap (up to 3 subs).'}
+              </span>
+              {(selectedPitchIdx !== null || selectedBenchIdx !== null) && (
+                <button
+                  onClick={() => {
+                    setSelectedPitchIdx(null);
+                    setSelectedBenchIdx(null);
+                  }}
+                  className="text-amber-300 font-bold hover:underline ml-3 shrink-0"
+                >
+                  Cancel Selection
+                </button>
+              )}
+            </div>
+
+            {/* Two-Column Split: Active On-Pitch XI (Left) & Bench Players (Right) */}
+            <div className="grid grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
+              {/* Left: Active On-Pitch XI */}
+              <div className="col-span-7 bg-slate-950/75 border border-slate-800 rounded-xl p-3 flex flex-col min-h-0">
+                <div className="flex items-center justify-between mb-2 shrink-0">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                    Active On-Pitch XI
+                  </h3>
+                  <span className="text-[10px] text-slate-400">Position · OVR · Stamina</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                  {halftimePitch.map((p, idx) => {
+                    const isSelected = selectedPitchIdx === idx;
+                    const stamColor =
+                      p.stamina >= 65
+                        ? 'bg-emerald-400'
+                        : p.stamina >= 38
+                          ? 'bg-amber-400'
+                          : 'bg-red-500';
+                    const stamText =
+                      p.stamina >= 65
+                        ? 'text-emerald-300'
+                        : p.stamina >= 38
+                          ? 'text-amber-300'
+                          : 'text-red-400';
+
+                    return (
+                      <button
+                        key={p.simId}
+                        onClick={() => handleSelectPitchInHalftime(idx)}
+                        className={`text-left rounded-xl border px-2.5 py-2 transition-all flex flex-col gap-1.5 ${
+                          isSelected
+                            ? 'bg-cyan-500/20 border-cyan-400 ring-1 ring-cyan-300'
+                            : p.subbedIn
+                              ? 'bg-emerald-950/35 border-emerald-500/40 hover:border-emerald-400'
+                              : 'bg-slate-900/90 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] font-black text-cyan-300 uppercase shrink-0">
+                              {p.slotLabel}
+                            </span>
+                            <span className="text-xs font-extrabold text-white truncate">
+                              {p.name}
+                            </span>
+                            {p.subbedIn && (
+                              <span className="px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[8px] font-black uppercase shrink-0">
+                                IN
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-xs font-black font-mono text-amber-300 tabular-nums shrink-0">
+                            {p.ovr}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              style={{ width: `${p.stamina}%` }}
+                              className={`h-full ${stamColor}`}
+                            />
+                          </div>
+                          <span className={`text-[10px] font-mono font-bold tabular-nums ${stamText}`}>
+                            {p.stamina}%
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Right: Bench Players (Up to 7) */}
+              <div className="col-span-5 bg-slate-950/75 border border-slate-800 rounded-xl p-3 flex flex-col min-h-0">
+                <div className="flex items-center justify-between mb-2 shrink-0">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-amber-300">
+                    Bench Players ({halftimeBench.filter((b) => !b.subbedOff).length})
+                  </h3>
+                  <span className="text-[10px] text-slate-400">From My Club</span>
+                </div>
+
+                {halftimeBench.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center p-4 text-slate-400 text-xs border border-dashed border-slate-800 rounded-xl">
+                    <p className="font-bold text-slate-200">No Bench Players Assigned</p>
+                    <p className="mt-1 text-[11px]">
+                      Add unused club players to your 7-slot Bench in My Club to make substitutions at halftime.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 overflow-y-auto pr-1">
+                    {halftimeBench.map((b, bIdx) => {
+                      const isSelected = selectedBenchIdx === bIdx;
+                      const disabled = Boolean(b.subbedOff) || subsRemaining <= 0;
+                      return (
+                        <button
+                          key={b.key}
+                          disabled={disabled}
+                          onClick={() => handleSelectBenchInHalftime(bIdx)}
+                          className={`text-left rounded-xl border px-3 py-2 transition-all flex flex-col gap-1 ${
+                            b.subbedOff
+                              ? 'bg-slate-900/40 border-slate-800/60 opacity-45 cursor-not-allowed'
+                              : isSelected
+                                ? 'bg-amber-500/20 border-amber-400 ring-1 ring-amber-300'
+                                : subsRemaining <= 0
+                                  ? 'bg-slate-900/60 border-slate-800 opacity-60 cursor-not-allowed'
+                                  : 'bg-slate-900/90 border-slate-800 hover:border-cyan-400/70'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-[9px] font-black text-cyan-300 uppercase shrink-0">
+                                {b.position}
+                              </span>
+                              <span className="text-xs font-extrabold text-white truncate">
+                                {b.name}
+                              </span>
+                              {b.subbedOff && (
+                                <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 text-[8px] font-black uppercase shrink-0">
+                                  OFF
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-black font-mono text-amber-300 tabular-nums shrink-0">
+                              {b.ovr}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                              <div
+                                style={{ width: `${b.stamina}%` }}
+                                className={`h-full ${b.subbedOff ? 'bg-slate-500' : 'bg-emerald-400'}`}
+                              />
+                            </div>
+                            <span className="text-[10px] font-mono font-bold text-emerald-300 tabular-nums">
+                              {b.stamina}%
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bad-Wi-Fi Reconnect Grace Period Overlay (15s Countdown) */}
+      {reconnectCountdown !== null && matchState !== 'ended' && (
+        <div className="absolute inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-amber-400/60 rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center mx-auto mb-3 text-amber-300">
+              <WifiOff className="w-6 h-6 animate-pulse" />
+            </div>
+            <h2 className="text-lg font-black text-white uppercase tracking-wider">
+              Connection Interrupted
+            </h2>
+            <p className="text-sm font-black text-amber-300 mt-1 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Opponent reconnecting ({reconnectCountdown}s)...
+            </p>
+            <p className="text-[11px] text-slate-400 mt-2">
+              Gameplay is paused cleanly. If {onlineConfig?.opponentUsername || 'your opponent'} does not return before 0s, you will be awarded a 3–0 Forfeit Win.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Pause / Leave Modal */}
+      {matchState === 'paused' && reconnectCountdown === null && (
+        <div className="absolute inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-amber-500/40 rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl">
+            <h2 className="text-xl font-black text-white uppercase tracking-wider">
+              {isOnline ? 'ONLINE MATCH' : 'MATCH PAUSED'}
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              Current Score: {score.user} - {score.opp}
+            </p>
+            <div className="flex flex-col gap-3 mt-6">
+              <button
+                onClick={togglePause}
+                className="w-full py-3 bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-xs rounded-xl uppercase tracking-wider flex items-center justify-center gap-2"
+              >
+                <PlayIcon className="w-4 h-4" /> Return to Pitch
+              </button>
+              <button
+                onClick={handleForfeit}
+                className="w-full py-3 bg-red-600/20 hover:bg-red-600/35 border border-red-500/50 text-red-300 font-black text-xs rounded-xl uppercase tracking-wider flex items-center justify-center gap-2"
+              >
+                <Flag className="w-4 h-4" /> Forfeit Match
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Post Match Summary Modal */}
+      {matchState === 'ended' && matchResult && (
+        <div className="absolute inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
+          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-7 max-w-md w-full text-center flex flex-col items-center shadow-2xl">
+            <Trophy
+              className={`w-14 h-14 mb-3 ${matchResult.won ? 'text-amber-400' : 'text-slate-400'}`}
+            />
+            <h2
+              className={`text-2xl font-black uppercase tracking-wider ${
+                matchResult.won ? 'text-amber-400' : 'text-slate-200'
+              }`}
+            >
+              {forfeitVictory ? 'FORFEIT VICTORY!' : matchResult.won ? 'VICTORY!' : 'FULL TIME'}
+            </h2>
+            {forfeitVictory && (
+              <p className="text-[11px] font-bold text-emerald-300 mt-1">
+                Opponent disconnected for 15s — Full H2H Rewards Awarded!
+              </p>
+            )}
+            <div className="my-4 text-4xl font-black font-mono tracking-widest text-white bg-slate-950 px-8 py-3 rounded-2xl border border-slate-800">
+              {matchResult.userScore} - {matchResult.oppScore}
+            </div>
+            <p className="text-xs text-slate-300 mb-6">
+              {matchResult.won
+                ? 'Earned +50,000 Coins, +500 Shards, +100 Rank-Up Pts & +15,000 Fans!'
+                : 'Earned +15,000 Coins, +150 Shards & +25 Rank-Up Pts!'}
+            </p>
+            <button
+              onClick={onExit}
+              className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-sm rounded-xl shadow-xl hover:brightness-110 transition-all uppercase tracking-wider flex items-center justify-center gap-2"
+            >
+              <Zap className="w-4 h-4" /> Return to Rivals
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

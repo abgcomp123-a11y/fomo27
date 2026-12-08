@@ -1,0 +1,1118 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef } from 'react';
+import { ScreenType, Player, Squad, DraftPityState, DraftPullResult, DraftPool, Quest, MarketListing, DivisionRank, StarSigningOffer, InventoryItem, OnlineMatchConfig, CloudUserProfile } from './types';
+import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
+import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS } from './data/formations';
+import { computeSquadOvrBreakdown, getNextRankCost, MAX_PLAYER_RANK } from './utils/teamOvr';
+import {
+  createCloudAccount,
+  fetchCloudProfile,
+  loginCloudAccount,
+  syncUserProfileToCloud,
+} from './services/firebaseService';
+import { TopBar } from './components/TopBar';
+import { BottomNav } from './components/BottomNav';
+import { AuthScreen } from './components/AuthScreen';
+import { HomeScreen } from './screens/HomeScreen';
+import { DraftScreen } from './screens/DraftScreen';
+import { MyClubScreen } from './screens/MyClubScreen';
+import { PlayScreen } from './screens/PlayScreen';
+import { MarketScreen } from './screens/MarketScreen';
+import { StoreScreen } from './screens/StoreScreen';
+import { StarSigningsScreen, getShardConvertValue } from './screens/StarSigningsScreen';
+import { QuestsScreen } from './screens/QuestsScreen';
+import { PackOpeningModal } from './components/PackOpeningModal';
+import { MatchEngine } from './components/MatchEngine';
+import { Home } from 'lucide-react';
+
+export default function App() {
+  const [shards, setShards] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_shards');
+    if (saved === null) return 5000;
+    return parseInt(saved, 10) || 0;
+  });
+
+  const [claimedSignings, setClaimedSignings] = useState<string[]>(() => {
+    const saved = localStorage.getItem('fc_claimed_signings');
+    if (saved !== null) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // fallback to empty list
+      }
+    }
+    return [];
+  });
+
+  const [coins, setCoins] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_coins');
+    return saved !== null ? parseInt(saved) : 500000;
+  });
+
+  const [gems, setGems] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_gems');
+    return saved !== null ? parseInt(saved) : 1500;
+  });
+
+  const [vouchers, setVouchers] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_vouchers');
+    return saved !== null ? parseInt(saved) : 12;
+  });
+
+  const [rankUpPoints, setRankUpPoints] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_rank_up_points');
+    if (saved === null) return 500;
+    const parsed = parseInt(saved, 10);
+    return Number.isFinite(parsed) ? parsed : 500;
+  });
+
+  const [lastDailyRewardDate, setLastDailyRewardDate] = useState<string>(() => {
+    return localStorage.getItem('fc_daily_reward_date') || '';
+  });
+
+  const [userInventory, setUserInventory] = useState<InventoryItem[]>(() => {
+    const saved = localStorage.getItem('fc_inventory');
+    if (saved !== null) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) => ({
+            ...item,
+            level: typeof item.level === 'number' ? item.level : 1,
+            rank: typeof item.rank === 'number' ? Math.max(0, Math.min(MAX_PLAYER_RANK, item.rank)) : 0,
+          }));
+        }
+      } catch {
+        // fallback to starter squad
+      }
+    }
+    return Object.values(STARTER_SQUAD_IDS.positions).map((pid, idx) => ({
+      instanceId: `inv_${idx}_${pid}`,
+      playerId: pid!,
+      level: 1,
+      rank: 0
+    }));
+  });
+
+  const [squad, setSquad] = useState<Squad>(() => {
+    const invSaved = localStorage.getItem('fc_inventory');
+    const initialInv: { instanceId: string; playerId: string; level: number }[] = invSaved !== null
+      ? JSON.parse(invSaved)
+      : Object.values(STARTER_SQUAD_IDS.positions).map((pid, idx) => ({
+          instanceId: `inv_${idx}_${pid}`,
+          playerId: pid!,
+          level: 1
+        }));
+
+    const normalizeSlotValue = (val: string | null | undefined): string | null => {
+      if (!val) return null;
+      if (initialInv.some((i) => i.instanceId === val)) return val;
+      // Migrate legacy playerId references to their matching instanceId
+      const byPid = initialInv.find((i) => i.playerId === val);
+      return byPid ? byPid.instanceId : null;
+    };
+
+    const autoFillBench = (
+      currentBench: (string | null)[],
+      occupiedIds: Set<string>
+    ): (string | null)[] => {
+      const next = Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => currentBench[idx] ?? null);
+      const used = new Set<string>(occupiedIds);
+      next.forEach((id) => {
+        if (id) used.add(id);
+      });
+
+      const available = initialInv
+        .filter((item) => !used.has(item.instanceId))
+        .sort((a, b) => {
+          const pA = PLAYERS_DATABASE.find((p) => p.id === a.playerId);
+          const pB = PLAYERS_DATABASE.find((p) => p.id === b.playerId);
+          const ovrA = (pA?.ovr ?? 0) + (a.level - 1);
+          const ovrB = (pB?.ovr ?? 0) + (b.level - 1);
+          return ovrB - ovrA;
+        });
+
+      let availIdx = 0;
+      for (let i = 0; i < BENCH_SLOT_COUNT && availIdx < available.length; i++) {
+        if (!next[i]) {
+          next[i] = available[availIdx].instanceId;
+          availIdx++;
+        }
+      }
+      return next;
+    };
+
+    const saved = localStorage.getItem('fc_squad');
+    if (saved !== null) {
+      try {
+        const parsed: Squad = JSON.parse(saved);
+        const normalizedPos: Record<string, string | null> = {};
+        FORMATION_433_SLOTS.forEach((slot) => {
+          normalizedPos[slot.key] = normalizeSlotValue(parsed.positions?.[slot.key]);
+        });
+        const hasBenchField = Array.isArray(parsed.bench);
+        const rawBench: (string | null)[] = Array.isArray(parsed.bench) ? parsed.bench : [];
+        const normalizedBench = Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) =>
+          normalizeSlotValue(rawBench[idx])
+        );
+        const starterOccupied = new Set(
+          Object.values(normalizedPos).filter(Boolean) as string[]
+        );
+        return {
+          formation: parsed.formation || '4-3-3',
+          positions: normalizedPos,
+          bench: hasBenchField
+            ? normalizedBench
+            : autoFillBench(normalizedBench, starterOccupied)
+        };
+      } catch {
+        // Fallback to starter squad
+      }
+    }
+
+    const starterPositions: Record<string, string | null> = {};
+    Object.entries(STARTER_SQUAD_IDS.positions).forEach(([key, pid], idx) => {
+      const match = initialInv.find((i) => i.instanceId === `inv_${idx}_${pid}` || i.playerId === pid);
+      starterPositions[key] = match ? match.instanceId : null;
+    });
+    const starterOccupied = new Set(Object.values(starterPositions).filter(Boolean) as string[]);
+    return {
+      formation: STARTER_SQUAD_IDS.formation,
+      positions: starterPositions,
+      bench: autoFillBench([], starterOccupied)
+    };
+  });
+
+  const [draftPity, setDraftPity] = useState<DraftPityState>(() => {
+    const saved = localStorage.getItem('fc_draft_pity');
+    if (saved !== null) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed.poolACount === 'number' && typeof parsed.poolBCount === 'number') {
+          return parsed;
+        }
+      } catch {
+        // fallback to default pity counters
+      }
+    }
+    return {
+      poolACount: 0,
+      poolBCount: 0,
+      totalPulls: 0
+    };
+  });
+
+  const [quests, setQuests] = useState<Quest[]>(() => {
+    const saved = localStorage.getItem('fc_quests');
+    if (saved !== null) {
+      const parsed: Quest[] = JSON.parse(saved);
+      return parsed.map((q) => {
+        const template = INITIAL_QUESTS.find((initQ) => initQ.id === q.id);
+        const migrated =
+          q.id === 'q3' && q.target === 1
+            ? { ...q, description: 'Perform 10 Draft Voucher pulls.', target: 10, rewardAmount: 3 }
+            : q;
+        return {
+          ...migrated,
+          shardReward: migrated.shardReward ?? template?.shardReward ?? 50,
+          rankUpReward: migrated.rankUpReward ?? template?.rankUpReward ?? 100
+        };
+      });
+    }
+    return INITIAL_QUESTS;
+  });
+
+  const [marketListings, setMarketListings] = useState<MarketListing[]>(() => {
+    const buildAllMarketListings = (existing: MarketListing[] = []): MarketListing[] => {
+      const existingPlayerIds = new Set(existing.map((l) => l.playerId));
+      const baseTs = Date.now();
+      const extraListings = [...PLAYERS_DATABASE]
+        .filter((p) => !existingPlayerIds.has(p.id))
+        .sort((a, b) => b.ovr - a.ovr)
+        .map((p, idx) => ({
+          id: `list_${p.id}_${idx}`,
+          instanceId: `market_inst_${p.id}_${idx}`,
+          playerId: p.id,
+          seller: 'System FC',
+          price: Math.round(p.marketValue * (0.95 + Math.random() * 0.1)),
+          listedAt: baseTs - idx * 1000
+        }));
+      return [...existing, ...extraListings];
+    };
+
+    const saved = localStorage.getItem('fc_market');
+    if (saved !== null) {
+      try {
+        const parsed: MarketListing[] = JSON.parse(saved);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length <= 10 &&
+          parsed.every((l) => l.seller === 'System FC')
+        ) {
+          return buildAllMarketListings(parsed);
+        }
+        return parsed;
+      } catch {
+        // fallback to full seeded market
+      }
+    }
+    return buildAllMarketListings();
+  });
+
+  const [divisionRank, setDivisionRank] = useState<DivisionRank>(() => {
+    const saved = localStorage.getItem('fc_division');
+    return saved !== null ? JSON.parse(saved) : {
+      name: 'World Class III',
+      division: 'World Class',
+      fans: 450000,
+      maxFans: 500000,
+      badgeColor: 'amber'
+    };
+  });
+
+  const [currentUsername, setCurrentUsername] = useState<string | null>(() => {
+    const saved = localStorage.getItem('fc_active_user');
+    return saved && saved.trim() ? saved.trim() : null;
+  });
+  const [isGuest, setIsGuest] = useState<boolean>(() => {
+    const savedUser = localStorage.getItem('fc_active_user');
+    if (savedUser && savedUser.trim()) return false;
+    return localStorage.getItem('fc_is_guest') === 'true';
+  });
+  const [authDefaultMode, setAuthDefaultMode] = useState<'login' | 'register'>('register');
+  const [showAuthModal, setShowAuthModal] = useState<boolean>(() => {
+    const savedUser = localStorage.getItem('fc_active_user');
+    const guestActive = localStorage.getItem('fc_is_guest') === 'true';
+    return !(savedUser && savedUser.trim()) && !guestActive;
+  });
+  const cloudHydratedRef = useRef<boolean>(false);
+
+  const [currentScreen, setCurrentScreen] = useState<ScreenType>('home');
+  const [activeMatchMode, setActiveMatchMode] = useState<'vs_attack' | 'h2h' | null>(null);
+  const [activeOnlineConfig, setActiveOnlineConfig] = useState<OnlineMatchConfig | undefined>(undefined);
+  const [packModalData, setPackModalData] = useState<{ packName: string; players: Player[]; bonusShards?: number } | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem('fc_shards', (shards || 0).toString());
+    localStorage.setItem('fc_claimed_signings', JSON.stringify(claimedSignings));
+    localStorage.setItem('fc_coins', coins.toString());
+    localStorage.setItem('fc_gems', gems.toString());
+    localStorage.setItem('fc_vouchers', vouchers.toString());
+    localStorage.setItem('fc_rank_up_points', rankUpPoints.toString());
+    localStorage.setItem('fc_daily_reward_date', lastDailyRewardDate);
+    localStorage.setItem('fc_squad', JSON.stringify(squad));
+    localStorage.setItem('fc_inventory', JSON.stringify(userInventory));
+    localStorage.setItem('fc_draft_pity', JSON.stringify(draftPity));
+    localStorage.setItem('fc_quests', JSON.stringify(quests));
+    localStorage.setItem('fc_market', JSON.stringify(marketListings));
+    localStorage.setItem('fc_division', JSON.stringify(divisionRank));
+  }, [shards, claimedSignings, coins, gems, vouchers, rankUpPoints, lastDailyRewardDate, squad, userInventory, draftPity, quests, marketListings, divisionRank]);
+
+  const teamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, PLAYERS_DATABASE);
+  const teamOvr = teamOvrBreakdown.totalOvr;
+
+  const applyCloudProfile = (profile: CloudUserProfile) => {
+    cloudHydratedRef.current = false;
+    setShards(profile.shards);
+    setClaimedSignings(profile.claimedSignings);
+    setCoins(profile.coins);
+    setGems(profile.gems);
+    setVouchers(profile.vouchers);
+    setRankUpPoints(profile.rankUpPoints);
+    setLastDailyRewardDate(profile.lastDailyRewardDate);
+    setUserInventory(profile.inventory);
+    setSquad({
+      formation: profile.formation || '4-3-3',
+      positions: profile.startingXI,
+      bench: profile.bench,
+    });
+    setDraftPity(profile.draftPity);
+    setQuests(profile.quests);
+    setDivisionRank(profile.divisionRank);
+    setCurrentUsername(profile.username);
+    setIsGuest(false);
+    localStorage.removeItem('fc_is_guest');
+    localStorage.setItem('fc_active_user', profile.username);
+    window.setTimeout(() => {
+      cloudHydratedRef.current = true;
+    }, 50);
+  };
+
+  // On initial mount with a cached active user, pull latest cloud snapshot quietly
+  useEffect(() => {
+    const initialUser = localStorage.getItem('fc_active_user');
+    if (!initialUser) return;
+    let cancelled = false;
+    void fetchCloudProfile(initialUser).then((profile) => {
+      if (cancelled) return;
+      if (profile) {
+        applyCloudProfile(profile);
+      } else {
+        cloudHydratedRef.current = true;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Auto-sync currencies, OVR, inventory, ranks, Starting XI, bench & quests to Firebase RTDB
+  useEffect(() => {
+    if (isGuest || !currentUsername || !cloudHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void syncUserProfileToCloud(currentUsername, {
+        ovr: teamOvr,
+        coins,
+        gems,
+        shards,
+        rankUpPoints,
+        vouchers,
+        lastDailyRewardDate,
+        inventory: userInventory,
+        startingXI: squad.positions,
+        bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+        formation: squad.formation || '4-3-3',
+        quests,
+        divisionRank,
+        draftPity,
+        claimedSignings,
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    isGuest,
+    currentUsername,
+    teamOvr,
+    coins,
+    gems,
+    shards,
+    rankUpPoints,
+    vouchers,
+    lastDailyRewardDate,
+    userInventory,
+    squad,
+    quests,
+    divisionRank,
+    draftPity,
+    claimedSignings,
+  ]);
+
+  const buildFreshClubSeed = (): Omit<CloudUserProfile, 'username' | 'passwordHash' | 'updatedAt'> => {
+    const freshInv: InventoryItem[] = Object.values(STARTER_SQUAD_IDS.positions).map((pid, idx) => ({
+      instanceId: `inv_${idx}_${pid}`,
+      playerId: pid!,
+      level: 1,
+      rank: 0,
+    }));
+    const starterPositions: Record<string, string | null> = {};
+    Object.entries(STARTER_SQUAD_IDS.positions).forEach(([key, pid], idx) => {
+      const match = freshInv.find((i) => i.instanceId === `inv_${idx}_${pid}` || i.playerId === pid);
+      starterPositions[key] = match ? match.instanceId : null;
+    });
+    const freshSquad: Squad = {
+      formation: STARTER_SQUAD_IDS.formation,
+      positions: starterPositions,
+      bench: Array.from({ length: BENCH_SLOT_COUNT }, () => null),
+    };
+    const freshOvr = computeSquadOvrBreakdown(freshSquad, freshInv, PLAYERS_DATABASE).totalOvr;
+    return {
+      ovr: freshOvr,
+      coins: 500000,
+      gems: 1500,
+      shards: 5000,
+      rankUpPoints: 500,
+      vouchers: 12,
+      lastDailyRewardDate: '',
+      inventory: freshInv,
+      startingXI: freshSquad.positions,
+      bench: freshSquad.bench!,
+      formation: freshSquad.formation,
+      quests: INITIAL_QUESTS,
+      divisionRank: {
+        name: 'World Class III',
+        division: 'World Class',
+        fans: 450000,
+        maxFans: 500000,
+        badgeColor: 'amber',
+      },
+      draftPity: { poolACount: 0, poolBCount: 0, totalPulls: 0 },
+      claimedSignings: [],
+    };
+  };
+
+  const handleSignIn = async (usernameInput: string, passwordInput: string) => {
+    const res = await loginCloudAccount(usernameInput, passwordInput);
+    if (!res.ok) return { ok: false, error: res.error };
+    applyCloudProfile(res.profile);
+    setShowAuthModal(false);
+    setCurrentScreen('home');
+    return { ok: true };
+  };
+
+  const handleCreateAccount = async (usernameInput: string, passwordInput: string) => {
+    // First-time onboarding preserves existing local club; switching accounts starts a fresh club
+    const seed = !currentUsername
+      ? {
+          ovr: teamOvr,
+          coins,
+          gems,
+          shards,
+          rankUpPoints,
+          vouchers,
+          lastDailyRewardDate,
+          inventory: userInventory,
+          startingXI: squad.positions,
+          bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+          formation: squad.formation || '4-3-3',
+          quests,
+          divisionRank,
+          draftPity,
+          claimedSignings,
+        }
+      : buildFreshClubSeed();
+
+    const res = await createCloudAccount(usernameInput, passwordInput, seed);
+    if (!res.ok) return { ok: false, error: res.error };
+    applyCloudProfile(res.profile);
+    setShowAuthModal(false);
+    setCurrentScreen('home');
+    return { ok: true };
+  };
+
+  const handlePlayAsGuest = () => {
+    cloudHydratedRef.current = false;
+    setCurrentUsername(null);
+    setIsGuest(true);
+    localStorage.removeItem('fc_active_user');
+    localStorage.setItem('fc_is_guest', 'true');
+    setShowAuthModal(false);
+    setCurrentScreen('home');
+  };
+
+  const handleSignOut = () => {
+    cloudHydratedRef.current = false;
+    setCurrentUsername(null);
+    setIsGuest(false);
+    localStorage.removeItem('fc_active_user');
+    localStorage.removeItem('fc_is_guest');
+    setAuthDefaultMode('login');
+    setShowAuthModal(true);
+  };
+
+  const openAuthModal = (mode: 'login' | 'register' = 'login') => {
+    setAuthDefaultMode(mode);
+    setShowAuthModal(true);
+  };
+
+  const handlePerformDraft = (count: 1 | 10): DraftPullResult[] | null => {
+    if (vouchers < count) return null;
+
+    const poolAPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= 122 && p.ovr <= 124);
+    const poolBPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= 118 && p.ovr <= 121);
+    const poolCPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= 108 && p.ovr <= 117);
+
+    let nextA = draftPity.poolACount;
+    let nextB = draftPity.poolBCount;
+    const results: DraftPullResult[] = [];
+    const newInventoryItems: InventoryItem[] = [];
+    const batchTs = Date.now();
+
+    for (let i = 0; i < count; i++) {
+      nextA += 1;
+      nextB += 1;
+
+      let pool: DraftPool;
+      let isPity = false;
+
+      if (nextA >= 70 && nextB >= 10) {
+        // Both counters hit max on the same pull -> prioritize Pool A
+        pool = 'A';
+        isPity = true;
+        nextA = 0;
+        nextB = 9; // Keep Pool B guarantee primed for the very next non-Pool-A pull
+      } else if (nextA >= 70) {
+        pool = 'A';
+        isPity = true;
+        nextA = 0;
+      } else if (nextB >= 10) {
+        pool = 'B';
+        isPity = true;
+        nextB = 0;
+      } else {
+        const roll = Math.random() * 100;
+        if (roll < 1.5) {
+          pool = 'A';
+          nextA = 0;
+        } else if (roll < 20.0) {
+          pool = 'B';
+          nextB = 0;
+        } else {
+          pool = 'C';
+        }
+      }
+
+      const sourcePool =
+        pool === 'A' ? poolAPlayers : pool === 'B' ? poolBPlayers : poolCPlayers;
+      const picked = sourcePool[Math.floor(Math.random() * sourcePool.length)];
+      const instanceId = `draft_${batchTs}_${i}_${Math.random().toString(36).slice(2, 7)}`;
+
+      results.push({
+        instanceId,
+        player: picked,
+        pool,
+        isPity
+      });
+      newInventoryItems.push({
+        instanceId,
+        playerId: picked.id,
+        level: 1,
+        rank: 0
+      });
+    }
+
+    setVouchers((prev) => prev - count);
+    setDraftPity((prev) => ({
+      poolACount: nextA,
+      poolBCount: nextB,
+      totalPulls: prev.totalPulls + count
+    }));
+    setUserInventory((prev) => [...newInventoryItems, ...prev]);
+    setQuests((prev) =>
+      prev.map((q) => (q.id === 'q3' ? { ...q, progress: Math.min(q.target, q.progress + count) } : q))
+    );
+
+    return results;
+  };
+
+  const handleExchangeCards = (
+    instanceIds: string[],
+    rewardType: 'shards' | 'vouchers'
+  ): { gained: number; exchangedCount: number } => {
+    const equippedSet = new Set(Object.values(squad.positions).filter(Boolean) as string[]);
+    const validIds = new Set(
+      instanceIds.filter((id) => !equippedSet.has(id) && userInventory.some((inv) => inv.instanceId === id))
+    );
+    if (validIds.size === 0) return { gained: 0, exchangedCount: 0 };
+
+    let totalShards = 0;
+    let voucherPoints = 0;
+
+    userInventory.forEach((inv) => {
+      if (!validIds.has(inv.instanceId)) return;
+      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      const ovr = p?.ovr ?? 110;
+      if (ovr >= 122) {
+        totalShards += 1500;
+        voucherPoints += 6; // 3 Vouchers per Pool A card
+      } else if (ovr >= 118) {
+        totalShards += 450;
+        voucherPoints += 2; // 1 Voucher per Pool B card
+      } else {
+        totalShards += 150;
+        voucherPoints += 1; // 1 Voucher per 2 Pool C cards
+      }
+    });
+
+    const vouchersGained = Math.floor(voucherPoints / 2);
+    if (rewardType === 'vouchers' && vouchersGained <= 0) {
+      return { gained: 0, exchangedCount: 0 };
+    }
+
+    setUserInventory((prev) => prev.filter((item) => !validIds.has(item.instanceId)));
+    if (rewardType === 'shards') {
+      setShards((prev) => prev + totalShards);
+      return { gained: totalShards, exchangedCount: validIds.size };
+    } else {
+      setVouchers((prev) => prev + vouchersGained);
+      return { gained: vouchersGained, exchangedCount: validIds.size };
+    }
+  };
+
+  const handleAssignSquadSlot = (
+    target: { kind: 'pitch'; key: string } | { kind: 'bench'; index: number },
+    instanceId: string | null
+  ) => {
+    setSquad((prev) => {
+      const nextPositions = { ...prev.positions };
+      const nextBench = Array.from(
+        { length: BENCH_SLOT_COUNT },
+        (_, idx) => prev.bench?.[idx] ?? null
+      );
+
+      if (instanceId !== null) {
+        // Vacate any other slot currently holding this exact player instance
+        Object.keys(nextPositions).forEach((k) => {
+          if (nextPositions[k] === instanceId) nextPositions[k] = null;
+        });
+        for (let i = 0; i < nextBench.length; i++) {
+          if (nextBench[i] === instanceId) nextBench[i] = null;
+        }
+      }
+
+      if (target.kind === 'pitch') {
+        nextPositions[target.key] = instanceId;
+      } else if (target.index >= 0 && target.index < BENCH_SLOT_COUNT) {
+        nextBench[target.index] = instanceId;
+      }
+
+      return {
+        ...prev,
+        positions: nextPositions,
+        bench: nextBench
+      };
+    });
+  };
+
+  const handleSwapSquadSlots = (
+    slotA: { kind: 'pitch'; key: string } | { kind: 'bench'; index: number },
+    slotB: { kind: 'pitch'; key: string } | { kind: 'bench'; index: number }
+  ) => {
+    if (
+      slotA.kind === slotB.kind &&
+      ((slotA.kind === 'pitch' && slotB.kind === 'pitch' && slotA.key === slotB.key) ||
+        (slotA.kind === 'bench' && slotB.kind === 'bench' && slotA.index === slotB.index))
+    ) {
+      return;
+    }
+
+    setSquad((prev) => {
+      const nextPositions = { ...prev.positions };
+      const nextBench = Array.from(
+        { length: BENCH_SLOT_COUNT },
+        (_, idx) => prev.bench?.[idx] ?? null
+      );
+
+      const getVal = (s: typeof slotA) =>
+        s.kind === 'pitch' ? nextPositions[s.key] ?? null : nextBench[s.index] ?? null;
+      const setVal = (s: typeof slotA, v: string | null) => {
+        if (s.kind === 'pitch') nextPositions[s.key] = v;
+        else if (s.index >= 0 && s.index < BENCH_SLOT_COUNT) nextBench[s.index] = v;
+      };
+
+      const valA = getVal(slotA);
+      const valB = getVal(slotB);
+      setVal(slotA, valB);
+      setVal(slotB, valA);
+
+      return {
+        ...prev,
+        positions: nextPositions,
+        bench: nextBench
+      };
+    });
+  };
+
+  const handleTrainPlayer = (instanceId: string): boolean => {
+    if (coins < 10000) {
+      return false;
+    }
+    setCoins((prev) => prev - 10000);
+    setUserInventory((prev) =>
+      prev.map((item) => (item.instanceId === instanceId ? { ...item, level: item.level + 1 } : item))
+    );
+    return true;
+  };
+
+  const handleRankUpPlayer = (
+    instanceId: string
+  ): { success: boolean; newRank?: number; cost?: number; reason?: string } => {
+    const target = userInventory.find((item) => item.instanceId === instanceId);
+    if (!target) return { success: false, reason: 'Player not found in My Club.' };
+    const currentRank = target.rank ?? 0;
+    if (currentRank >= MAX_PLAYER_RANK) {
+      return { success: false, reason: 'Player is already at Max Rank 5 (Gold).' };
+    }
+    const cost = getNextRankCost(currentRank);
+    if (cost === null) {
+      return { success: false, reason: 'Player is already at Max Rank.' };
+    }
+    if (rankUpPoints < cost) {
+      return {
+        success: false,
+        reason: `Need ${(cost - rankUpPoints).toLocaleString()} more Rank-Up Points (Cost: ${cost.toLocaleString()}).`
+      };
+    }
+    const nextRank = currentRank + 1;
+    setRankUpPoints((prev) => prev - cost);
+    setUserInventory((prev) =>
+      prev.map((item) =>
+        item.instanceId === instanceId ? { ...item, rank: nextRank } : item
+      )
+    );
+    return { success: true, newRank: nextRank, cost };
+  };
+
+  const todayDateStr = new Date().toISOString().slice(0, 10);
+  const dailyRewardClaimedToday = lastDailyRewardDate === todayDateStr;
+
+  const handleClaimDailyReward = (): boolean => {
+    if (dailyRewardClaimedToday) return false;
+    setLastDailyRewardDate(todayDateStr);
+    setRankUpPoints((prev) => prev + 150);
+    setCoins((prev) => prev + 25000);
+    setGems((prev) => prev + 50);
+    return true;
+  };
+
+  const removeInstanceFromSquad = (instanceId: string) => {
+    setSquad((prev) => {
+      const nextPositions = { ...prev.positions };
+      Object.keys(nextPositions).forEach((k) => {
+        if (nextPositions[k] === instanceId) nextPositions[k] = null;
+      });
+      const nextBench = (prev.bench || []).map((id) => (id === instanceId ? null : id));
+      return { ...prev, positions: nextPositions, bench: nextBench };
+    });
+  };
+
+  const handleSellPlayer = (instanceId: string) => {
+    const item = userInventory.find((i) => i.instanceId === instanceId);
+    if (!item) return;
+    const p = PLAYERS_DATABASE.find((pl) => pl.id === item.playerId);
+    const saleValue = p ? Math.round(p.marketValue * 0.5) : 10000;
+
+    removeInstanceFromSquad(instanceId);
+    setUserInventory((prev) => prev.filter((i) => i.instanceId !== instanceId));
+    setCoins((prev) => prev + saleValue);
+  };
+
+  const handleBuyPlayer = (listingId: string, price: number, playerId: string) => {
+    setCoins((prev) => prev - price);
+    setMarketListings((prev) => prev.filter((l) => l.id !== listingId));
+    const newInstance: InventoryItem = {
+      instanceId: `inv_${Date.now()}_${Math.random()}`,
+      playerId,
+      level: 1,
+      rank: 0
+    };
+    setUserInventory((prev) => [...prev, newInstance]);
+  };
+
+  const handleListPlayer = (instanceId: string, price: number) => {
+    const item = userInventory.find((i) => i.instanceId === instanceId);
+    if (!item) return;
+    removeInstanceFromSquad(instanceId);
+    setUserInventory((prev) => prev.filter((i) => i.instanceId !== instanceId));
+    const newListing: MarketListing = {
+      id: `list_${Date.now()}`,
+      instanceId,
+      playerId: item.playerId,
+      seller: 'You',
+      price,
+      listedAt: Date.now()
+    };
+    setMarketListings((prev) => [newListing, ...prev]);
+  };
+
+  const handleOpenPack = (packName: string, costType: 'coins' | 'gems', costAmount: number, guaranteedOvr: number) => {
+    if (costType === 'coins') {
+      if (coins < costAmount) return;
+      setCoins((prev) => prev - costAmount);
+    } else {
+      if (gems < costAmount) return;
+      setGems((prev) => prev - costAmount);
+    }
+
+    const count = packName.includes('Mega') ? 3 : packName.includes('Prime') ? 1 : 2;
+    const bonusShards = packName.includes('Prime')
+      ? 30
+      : packName.includes('Mega')
+        ? 25
+        : packName.includes('Ultimate')
+          ? 20
+          : 10;
+    const eligible = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= guaranteedOvr);
+    const pulled: Player[] = [];
+    for (let i = 0; i < count; i++) {
+      const randP = eligible[Math.floor(Math.random() * eligible.length)];
+      pulled.push(randP);
+      setUserInventory((prev) => [
+        ...prev,
+        {
+          instanceId: `pack_${Date.now()}_${i}_${Math.random()}`,
+          playerId: randP.id,
+          level: 1,
+          rank: 0
+        }
+      ]);
+    }
+
+    setShards((prev) => prev + bonusShards);
+    setPackModalData({ packName, players: pulled, bonusShards });
+  };
+
+  const handleClaimStarSigning = (
+    offer: StarSigningOffer
+  ): { success: boolean; player?: Player; reason?: string } => {
+    if (claimedSignings.includes(offer.id)) {
+      return { success: false, reason: 'This Star Signing has already been claimed.' };
+    }
+    if (shards < offer.shardCost) {
+      return {
+        success: false,
+        reason: `You need ${(offer.shardCost - shards).toLocaleString()} more Event Shards.`
+      };
+    }
+    const player = PLAYERS_DATABASE.find((p) => p.id === offer.playerId);
+    if (!player) {
+      return { success: false, reason: 'Featured player unavailable.' };
+    }
+
+    const newInstanceId = `signing_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setShards((prev) => prev - offer.shardCost);
+    setUserInventory((prev) => [
+      { instanceId: newInstanceId, playerId: player.id, level: 1, rank: 0 },
+      ...prev
+    ]);
+    setClaimedSignings((prev) => [...prev, offer.id]);
+    return { success: true, player };
+  };
+
+  const handleConvertPlayersToShards = (
+    instanceIds: string[]
+  ): { gained: number; convertedCount: number } => {
+    const equippedSet = new Set(Object.values(squad.positions).filter(Boolean) as string[]);
+    const validIds = new Set(
+      instanceIds.filter((id) => !equippedSet.has(id) && userInventory.some((inv) => inv.instanceId === id))
+    );
+    if (validIds.size === 0) return { gained: 0, convertedCount: 0 };
+
+    let totalGained = 0;
+    userInventory.forEach((inv) => {
+      if (!validIds.has(inv.instanceId)) return;
+      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      totalGained += getShardConvertValue(p?.ovr ?? 110);
+    });
+
+    setUserInventory((prev) => prev.filter((item) => !validIds.has(item.instanceId)));
+    setSquad((prev) => ({
+      ...prev,
+      bench: (prev.bench || []).map((id) => (id && validIds.has(id) ? null : id))
+    }));
+    setShards((prev) => prev + totalGained);
+    return { gained: totalGained, convertedCount: validIds.size };
+  };
+
+  const handleRewardFans = (
+    fansGained: number,
+    coinsEarned: number,
+    shardsEarned: number = 250,
+    rankUpEarned: number = 0
+  ) => {
+    setCoins((prev) => prev + coinsEarned);
+    setShards((prev) => prev + shardsEarned);
+    if (rankUpEarned > 0) {
+      setRankUpPoints((prev) => prev + rankUpEarned);
+    }
+    setDivisionRank((prev) => ({
+      ...prev,
+      fans: Math.max(0, prev.fans + fansGained)
+    }));
+    setQuests((prev) =>
+      prev.map((q) => (q.id === 'q2' ? { ...q, progress: Math.min(q.target, q.progress + 1) } : q))
+    );
+  };
+
+  const handleClaimQuest = (questId: string) => {
+    const q = quests.find((item) => item.id === questId);
+    if (!q || q.claimed || q.progress < q.target) return;
+
+    if (q.rewardType === 'coins') setCoins((prev) => prev + q.rewardAmount);
+    if (q.rewardType === 'gems') setGems((prev) => prev + q.rewardAmount);
+    if (q.rewardType === 'vouchers') setVouchers((prev) => prev + q.rewardAmount);
+
+    const shardBonus = q.shardReward ?? 50;
+    const rankUpBonus = q.rankUpReward ?? 100;
+    setShards((prev) => prev + shardBonus);
+    setRankUpPoints((prev) => prev + rankUpBonus);
+
+    setQuests((prev) => prev.map((item) => (item.id === questId ? { ...item, claimed: true } : item)));
+  };
+
+  return (
+    <div className="h-screen w-screen overflow-hidden bg-[#04060b] text-white flex flex-col font-sans select-none relative">
+      {/* Top Currency Bar - hidden during active 3D match */}
+      {!activeMatchMode && (
+        <TopBar
+          shards={shards}
+          coins={coins}
+          gems={gems}
+          vouchers={vouchers}
+          rankUpPoints={rankUpPoints}
+          teamOvr={teamOvr}
+          currentUsername={currentUsername}
+          isGuest={isGuest}
+          onOpenAuth={(mode) => openAuthModal(mode)}
+          onSignOut={handleSignOut}
+        />
+      )}
+
+      {/* Top-Left Home Button when inside sub-screens (hidden during active 3D match) */}
+      {!activeMatchMode && currentScreen !== 'home' && (
+        <button
+          onClick={() => setCurrentScreen('home')}
+          className="absolute top-3 left-6 z-50 flex items-center gap-2 bg-[#070b14]/90 backdrop-blur-md border border-amber-500/30 px-4 py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
+        >
+          <Home className="w-4 h-4" />
+          <span className="text-xs font-black uppercase tracking-wider">Home</span>
+        </button>
+      )}
+
+      {/* Main Content Viewport */}
+      <main className="flex-1 overflow-hidden flex flex-col pt-12">
+        {currentScreen === 'home' && (
+          <HomeScreen
+            onNavigate={setCurrentScreen}
+            teamOvr={teamOvr}
+            teamOvrBreakdown={teamOvrBreakdown}
+            squad={squad}
+            dailyRewardClaimed={dailyRewardClaimedToday}
+            onClaimDailyReward={handleClaimDailyReward}
+          />
+        )}
+        {currentScreen === 'draft' && (
+          <DraftScreen
+            vouchers={vouchers}
+            shards={shards}
+            pityState={draftPity}
+            playersDb={PLAYERS_DATABASE}
+            userInventory={userInventory}
+            squad={squad}
+            onPerformDraft={handlePerformDraft}
+            onExchangeCards={handleExchangeCards}
+            onGoToMyClub={() => setCurrentScreen('myclub')}
+            onBack={() => setCurrentScreen('home')}
+          />
+        )}
+        {currentScreen === 'myclub' && (
+          <MyClubScreen
+            squad={squad}
+            teamOvr={teamOvr}
+            teamOvrBreakdown={teamOvrBreakdown}
+            coins={coins}
+            rankUpPoints={rankUpPoints}
+            playersDb={PLAYERS_DATABASE}
+            userInventory={userInventory}
+            onAssignSlot={handleAssignSquadSlot}
+            onSwapSlots={handleSwapSquadSlots}
+            onTrainPlayer={handleTrainPlayer}
+            onRankUpPlayer={handleRankUpPlayer}
+            onSellPlayer={handleSellPlayer}
+          />
+        )}
+        {currentScreen === 'play' && (
+          <PlayScreen
+            divisionRank={divisionRank}
+            teamOvr={teamOvr}
+            teamOvrBreakdown={teamOvrBreakdown}
+            squad={squad}
+            userInventory={userInventory}
+            currentUsername={currentUsername}
+            isGuest={isGuest}
+            onRequireAuth={(mode) => openAuthModal(mode ?? 'register')}
+            onStartMatch={(mode, onlineConfig) => {
+              setActiveOnlineConfig(onlineConfig);
+              setActiveMatchMode(mode);
+            }}
+          />
+        )}
+        {currentScreen === 'market' && (
+          <MarketScreen
+            playersDb={PLAYERS_DATABASE}
+            marketListings={marketListings}
+            coins={coins}
+            userInventory={userInventory}
+            onBuyPlayer={handleBuyPlayer}
+            onListPlayer={handleListPlayer}
+          />
+        )}
+        {currentScreen === 'store' && (
+          <StoreScreen
+            coins={coins}
+            gems={gems}
+            onOpenPack={handleOpenPack}
+          />
+        )}
+        {currentScreen === 'signings' && (
+          <StarSigningsScreen
+            shards={shards}
+            galleryOffers={STAR_SIGNINGS_GALLERY}
+            claimedOfferIds={claimedSignings}
+            playersDb={PLAYERS_DATABASE}
+            userInventory={userInventory}
+            squad={squad}
+            onClaimStarSigning={handleClaimStarSigning}
+            onConvertPlayersToShards={handleConvertPlayersToShards}
+            onGoToMyClub={() => setCurrentScreen('myclub')}
+          />
+        )}
+        {currentScreen === 'quests' && (
+          <QuestsScreen
+            quests={quests}
+            onClaimQuest={handleClaimQuest}
+          />
+        )}
+      </main>
+
+      {/* Pack Opening Modal */}
+      {packModalData && (
+        <PackOpeningModal
+          packName={packModalData.packName}
+          players={packModalData.players}
+          bonusShards={packModalData.bonusShards}
+          onClose={() => setPackModalData(null)}
+        />
+      )}
+
+      {/* Bottom Navigation Dock - hidden during active 3D match */}
+      {!activeMatchMode && (
+        <BottomNav currentScreen={currentScreen} onNavigate={setCurrentScreen} />
+      )}
+
+      {/* Login / Create Account / Switch Account / Guest Gate */}
+      {showAuthModal && !activeMatchMode && (
+        <AuthScreen
+          currentUsername={currentUsername}
+          isGuest={isGuest}
+          initialMode={authDefaultMode}
+          canCancel={Boolean(currentUsername || isGuest)}
+          onCancel={() => setShowAuthModal(false)}
+          onPlayAsGuest={handlePlayAsGuest}
+          onSignIn={handleSignIn}
+          onCreateAccount={handleCreateAccount}
+        />
+      )}
+
+      {/* Fullscreen 3D Match Engine Overlay */}
+      {activeMatchMode && (
+        <MatchEngine
+          mode={activeMatchMode}
+          squad={squad}
+          userInventory={userInventory}
+          divisionRank={divisionRank}
+          teamOvr={teamOvr}
+          onlineConfig={activeOnlineConfig}
+          onFinishMatch={(_userScore, _oppScore, won) => {
+            const fans = won ? 15000 : -3000;
+            const coinsEarned = won ? 50000 : 15000;
+            const shardsEarned = won ? 500 : 150;
+            const rankUpEarned = won ? 100 : 25;
+            if (won) {
+              setVouchers((prev) => prev + 2);
+            }
+            handleRewardFans(fans, coinsEarned, shardsEarned, rankUpEarned);
+          }}
+          onExit={() => {
+            setActiveMatchMode(null);
+            setActiveOnlineConfig(undefined);
+          }}
+        />
+      )}
+    </div>
+  );
+}

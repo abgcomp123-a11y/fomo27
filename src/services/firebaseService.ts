@@ -1,0 +1,621 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  getDatabase,
+  ref,
+  get,
+  set,
+  update,
+  remove,
+  onValue,
+  onDisconnect,
+  runTransaction,
+  Unsubscribe,
+} from 'firebase/database';
+import {
+  CloudUserProfile,
+  DivisionRank,
+  DraftPityState,
+  InventoryItem,
+  MatchPlayerSpec,
+  Quest,
+  Squad,
+} from '../types';
+import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS } from '../data/formations';
+import { INITIAL_QUESTS } from '../data/players';
+
+const firebaseConfig = {
+  apiKey: "AIzaSyC1xFWqMrFDqYXFzSKxMDskB_IdztT7nDs",
+  authDomain: "https://firebaseapp.com",
+  databaseURL: "https://" + "fc-mobile-3d-default-rtdb" + "." + "asia-southeast1" + ".firebasedatabase.app",
+  projectId: "fc-mobile-3d",
+  storageBucket: "fc-mobile-3d.firebasestorage.app",
+  messagingSenderId: "314934713985",
+  appId: "1:314934713985:web:289ae3029fce2b1a957780",
+};
+
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const db = getDatabase(app);
+
+export const round1 = (val: number): number => Math.round(val * 10) / 10;
+
+export interface GuestInputPayload {
+  moveX: number;
+  moveZ: number;
+  sprint: boolean;
+  press: boolean;
+  action: 'none' | 'pass' | 'through' | 'cross' | 'shoot' | 'tackle' | 'switch';
+  actionSeq: number;
+  charge: number;
+  shotType: 'normal' | 'finesse' | 'power' | 'chip';
+  skill: 'none' | 'rainbow' | 'elastico' | 'roulette';
+  skillSeq: number;
+  ts: number;
+}
+
+export interface NetPlayerState {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  f: number;
+  st?: number;
+  sk?: number;
+}
+
+export interface NetMatchState {
+  ball: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    ownerId: string | null;
+    powerTrail: boolean;
+  };
+  homePlayers: NetPlayerState[];
+  awayPlayers: NetPlayerState[];
+  score: { home: number; away: number };
+  clock: number;
+  matchPhase: 'PLAYING' | 'KICKOFF_WAIT' | 'GOAL_KICK_WAIT' | 'SET_PIECE_WAIT' | 'HALFTIME' | 'ENDED';
+  ctrlHomeIdx: number;
+  ctrlAwayIdx: number;
+  stoppage?: {
+    active: boolean;
+    baseMinute: 45 | 90;
+    addedMinutes: number;
+    extraMinute: number;
+    inAdvantage: boolean;
+  } | null;
+  goalBanner?: { scorer: string; isHome: boolean } | null;
+  banner?: string | null;
+  phaseTitle?: string | null;
+  phaseSubtitle?: string | null;
+  seq: number;
+}
+
+export interface OnlineRoomRecord {
+  roomId: string;
+  mode: 'quick' | 'friend';
+  status: 'waiting' | 'active' | 'finished';
+  createdAt: number;
+  homeUsername: string;
+  homeOvr: number;
+  homeLineup: MatchPlayerSpec[];
+  homeConnected: boolean;
+  awayUsername?: string;
+  awayOvr?: number;
+  awayLineup?: MatchPlayerSpec[];
+  awayConnected: boolean;
+  state?: NetMatchState;
+  guestInput?: GuestInputPayload;
+}
+
+export function validateUsername(raw: string): { valid: boolean; clean: string; error?: string } {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) {
+    return { valid: false, clean: '', error: 'Please enter a username.' };
+  }
+  if (clean.length < 3 || clean.length > 20) {
+    return { valid: false, clean, error: 'Username must be 3–20 characters.' };
+  }
+  if (!/^[a-z0-9_]+$/.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      error: 'Username can only contain letters, numbers, and underscores.',
+    };
+  }
+  return { valid: true, clean };
+}
+
+async function hashPassword(username: string, password: string): Promise<string> {
+  const material = `fc3d:${username}:${password}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const encoded = new TextEncoder().encode(material);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Deterministic fallback hash only if WebCrypto subtle is unavailable
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < material.length; i++) {
+    const ch = material.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + ((h1 >>> 0) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function toArray<T>(raw: unknown): T[] {
+  if (Array.isArray(raw)) return raw.filter((v): v is T => v !== undefined && v !== null);
+  if (raw && typeof raw === 'object') {
+    return Object.keys(raw)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((k) => (raw as Record<string, T>)[k])
+      .filter((v) => v !== undefined && v !== null);
+  }
+  return [];
+}
+
+function normalizeBench(raw: unknown): (string | null)[] {
+  const result: (string | null)[] = Array.from({ length: BENCH_SLOT_COUNT }, () => null);
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < BENCH_SLOT_COUNT; i++) {
+      result[i] = typeof raw[i] === 'string' && raw[i] ? raw[i] : null;
+    }
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, string | null>;
+    for (let i = 0; i < BENCH_SLOT_COUNT; i++) {
+      const val = obj[String(i)];
+      result[i] = typeof val === 'string' && val ? val : null;
+    }
+  }
+  return result;
+}
+
+function serializeBench(bench: (string | null)[]): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (let i = 0; i < BENCH_SLOT_COUNT; i++) {
+    out[String(i)] = bench[i] ?? null;
+  }
+  return out;
+}
+
+function normalizePositions(raw: unknown): Squad['positions'] {
+  const pos: Squad['positions'] = {};
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, string | null>) : {};
+  FORMATION_433_SLOTS.forEach((slot) => {
+    const val = obj[slot.key];
+    pos[slot.key] = typeof val === 'string' && val ? val : null;
+  });
+  return pos;
+}
+
+function normalizeCloudRecord(username: string, raw: Record<string, unknown>): CloudUserProfile {
+  const inv = toArray<InventoryItem>(raw.inventory).map((item) => ({
+    instanceId: String(item.instanceId),
+    playerId: String(item.playerId),
+    level: typeof item.level === 'number' ? item.level : 1,
+    rank: typeof item.rank === 'number' ? Math.max(0, Math.min(5, item.rank)) : 0,
+  }));
+
+  const rawQuests = toArray<Quest>(raw.quests);
+  const quests: Quest[] =
+    rawQuests.length > 0
+      ? rawQuests.map((q) => {
+          const tmpl = INITIAL_QUESTS.find((t) => t.id === q.id);
+          return {
+            ...q,
+            shardReward: q.shardReward ?? tmpl?.shardReward ?? 50,
+            rankUpReward: q.rankUpReward ?? tmpl?.rankUpReward ?? 100,
+          };
+        })
+      : INITIAL_QUESTS;
+
+  const rawDiv = (raw.divisionRank || {}) as Partial<DivisionRank>;
+  const divisionRank: DivisionRank = {
+    name: rawDiv.name || 'World Class III',
+    division: rawDiv.division || 'World Class',
+    fans: typeof rawDiv.fans === 'number' ? rawDiv.fans : 450000,
+    maxFans: typeof rawDiv.maxFans === 'number' ? rawDiv.maxFans : 500000,
+    badgeColor: rawDiv.badgeColor || 'amber',
+  };
+
+  const rawPity = (raw.draftPity || {}) as Partial<DraftPityState>;
+  const draftPity: DraftPityState = {
+    poolACount: typeof rawPity.poolACount === 'number' ? rawPity.poolACount : 0,
+    poolBCount: typeof rawPity.poolBCount === 'number' ? rawPity.poolBCount : 0,
+    totalPulls: typeof rawPity.totalPulls === 'number' ? rawPity.totalPulls : 0,
+  };
+
+  return {
+    username,
+    passwordHash: String(raw.password || raw.passwordHash || ''),
+    ovr: typeof raw.ovr === 'number' ? raw.ovr : 120,
+    coins: typeof raw.coins === 'number' ? raw.coins : 500000,
+    gems: typeof raw.gems === 'number' ? raw.gems : 1500,
+    shards: typeof raw.shards === 'number' ? raw.shards : 5000,
+    rankUpPoints: typeof raw.rankUpPoints === 'number' ? raw.rankUpPoints : 500,
+    vouchers: typeof raw.vouchers === 'number' ? raw.vouchers : 12,
+    lastDailyRewardDate: typeof raw.lastDailyRewardDate === 'string' ? raw.lastDailyRewardDate : '',
+    inventory: inv,
+    startingXI: normalizePositions(raw.startingXI),
+    bench: normalizeBench(raw.bench),
+    formation: typeof raw.formation === 'string' ? raw.formation : '4-3-3',
+    quests,
+    divisionRank,
+    draftPity,
+    claimedSignings: toArray<string>(raw.claimedSignings),
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
+  };
+}
+
+export async function createCloudAccount(
+  usernameInput: string,
+  passwordInput: string,
+  seed: Omit<CloudUserProfile, 'username' | 'passwordHash' | 'updatedAt'>
+): Promise<{ ok: true; profile: CloudUserProfile } | { ok: false; error: string }> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return { ok: false, error: check.error || 'Invalid username.' };
+  if (passwordInput.length < 4) {
+    return { ok: false, error: 'Password must be at least 4 characters.' };
+  }
+
+  try {
+    const userRef = ref(db, `users/${check.clean}`);
+    const existing = await get(userRef);
+    if (existing.exists()) {
+      return { ok: false, error: 'Username already exists. Sign in or choose another name.' };
+    }
+
+    const digest = await hashPassword(check.clean, passwordInput);
+    const now = Date.now();
+    const record = {
+      username: check.clean,
+      password: digest,
+      ovr: seed.ovr,
+      coins: seed.coins,
+      gems: seed.gems,
+      shards: seed.shards,
+      rankUpPoints: seed.rankUpPoints,
+      vouchers: seed.vouchers,
+      lastDailyRewardDate: seed.lastDailyRewardDate || '',
+      inventory: seed.inventory,
+      startingXI: seed.startingXI,
+      bench: serializeBench(seed.bench),
+      formation: seed.formation || '4-3-3',
+      quests: seed.quests,
+      divisionRank: seed.divisionRank,
+      draftPity: seed.draftPity,
+      claimedSignings: seed.claimedSignings,
+      updatedAt: now,
+    };
+
+    await set(userRef, record);
+    return {
+      ok: true,
+      profile: {
+        ...seed,
+        username: check.clean,
+        passwordHash: digest,
+        updatedAt: now,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach Firebase Realtime Database.',
+    };
+  }
+}
+
+export async function loginCloudAccount(
+  usernameInput: string,
+  passwordInput: string
+): Promise<{ ok: true; profile: CloudUserProfile } | { ok: false; error: string }> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return { ok: false, error: check.error || 'Invalid username.' };
+  if (!passwordInput) return { ok: false, error: 'Please enter your password.' };
+
+  try {
+    const snap = await get(ref(db, `users/${check.clean}`));
+    if (!snap.exists()) {
+      return { ok: false, error: 'Account not found. Check spelling or Create Account.' };
+    }
+    const raw = snap.val() as Record<string, unknown>;
+    const storedHash = String(raw.password || raw.passwordHash || '');
+    const digest = await hashPassword(check.clean, passwordInput);
+    if (!storedHash || storedHash !== digest) {
+      return { ok: false, error: 'Incorrect password.' };
+    }
+    return {
+      ok: true,
+      profile: normalizeCloudRecord(check.clean, raw),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to connect to Firebase.',
+    };
+  }
+}
+
+export async function fetchCloudProfile(usernameInput: string): Promise<CloudUserProfile | null> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return null;
+  try {
+    const snap = await get(ref(db, `users/${check.clean}`));
+    if (!snap.exists()) return null;
+    return normalizeCloudRecord(check.clean, snap.val() as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export async function syncUserProfileToCloud(
+  usernameInput: string,
+  data: Omit<CloudUserProfile, 'username' | 'passwordHash' | 'updatedAt'>
+): Promise<void> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return;
+  try {
+    await update(ref(db, `users/${check.clean}`), {
+      ovr: data.ovr,
+      coins: data.coins,
+      gems: data.gems,
+      shards: data.shards,
+      rankUpPoints: data.rankUpPoints,
+      vouchers: data.vouchers,
+      lastDailyRewardDate: data.lastDailyRewardDate || '',
+      inventory: data.inventory,
+      startingXI: data.startingXI,
+      bench: serializeBench(data.bench),
+      formation: data.formation || '4-3-3',
+      quests: data.quests,
+      divisionRank: data.divisionRank,
+      draftPity: data.draftPity,
+      claimedSignings: data.claimedSignings,
+      updatedAt: Date.now(),
+    });
+  } catch {
+    // Best-effort auto-sync; localStorage cache retains latest state
+  }
+}
+
+// ---------- ONLINE H2H MATCHMAKING & ROOMS (matches/{roomId}) ----------
+
+export async function createFriendMatchRoom(
+  hostUsername: string,
+  hostOvr: number,
+  hostLineup: MatchPlayerSpec[]
+): Promise<{ ok: true; roomId: string } | { ok: false; error: string }> {
+  try {
+    let chosenCode = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = String(Math.floor(1000 + Math.random() * 9000));
+      const snap = await get(ref(db, `matches/${candidate}`));
+      const existing = snap.val() as OnlineRoomRecord | null;
+      const isStale =
+        existing &&
+        (!existing.homeConnected || Date.now() - (existing.createdAt || 0) > 15 * 60 * 1000);
+      if (!snap.exists() || isStale) {
+        chosenCode = candidate;
+        break;
+      }
+    }
+    if (!chosenCode) {
+      return { ok: false, error: 'Could not allocate a 4-digit room code. Please try again.' };
+    }
+
+    const roomData: OnlineRoomRecord = {
+      roomId: chosenCode,
+      mode: 'friend',
+      status: 'waiting',
+      createdAt: Date.now(),
+      homeUsername: hostUsername,
+      homeOvr: hostOvr,
+      homeLineup: hostLineup,
+      homeConnected: true,
+      awayConnected: false,
+    };
+
+    await set(ref(db, `matches/${chosenCode}`), roomData);
+    await onDisconnect(ref(db, `matches/${chosenCode}/homeConnected`)).set(false);
+    return { ok: true, roomId: chosenCode };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to create friend match room.',
+    };
+  }
+}
+
+export async function joinFriendMatchRoom(
+  codeInput: string,
+  guestUsername: string,
+  guestOvr: number,
+  guestLineup: MatchPlayerSpec[]
+): Promise<
+  | { ok: true; room: OnlineRoomRecord }
+  | { ok: false; error: string }
+> {
+  const code = codeInput.trim();
+  if (!/^\d{4}$/.test(code)) {
+    return { ok: false, error: 'Enter a valid 4-digit room code.' };
+  }
+
+  try {
+    const roomRef = ref(db, `matches/${code}`);
+    const tx = await runTransaction(roomRef, (current: OnlineRoomRecord | null) => {
+      if (!current || current.status !== 'waiting' || current.awayUsername || !current.homeConnected) {
+        return; // abort
+      }
+      return {
+        ...current,
+        status: 'active',
+        awayUsername: guestUsername,
+        awayOvr: guestOvr,
+        awayLineup: guestLineup,
+        awayConnected: true,
+      };
+    });
+
+    if (!tx.committed || !tx.snapshot.exists()) {
+      return { ok: false, error: 'Room not found, expired, or already full.' };
+    }
+
+    await onDisconnect(ref(db, `matches/${code}/awayConnected`)).set(false);
+    return { ok: true, room: tx.snapshot.val() as OnlineRoomRecord };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to join room.',
+    };
+  }
+}
+
+export async function findOrCreateQuickMatch(
+  username: string,
+  ovr: number,
+  lineup: MatchPlayerSpec[]
+): Promise<
+  | { ok: true; role: 'host'; roomId: string }
+  | { ok: true; role: 'guest'; room: OnlineRoomRecord }
+  | { ok: false; error: string }
+> {
+  try {
+    const matchesSnap = await get(ref(db, 'matches'));
+    const now = Date.now();
+    const candidates: OnlineRoomRecord[] = [];
+
+    if (matchesSnap.exists()) {
+      const all = matchesSnap.val() as Record<string, OnlineRoomRecord>;
+      Object.values(all).forEach((room) => {
+        if (
+          room &&
+          room.mode === 'quick' &&
+          room.status === 'waiting' &&
+          room.homeConnected === true &&
+          !room.awayUsername &&
+          room.homeUsername !== username &&
+          now - (room.createdAt || 0) < 120000
+        ) {
+          candidates.push(room);
+        }
+      });
+    }
+
+    // Prefer closest Team OVR opponent
+    candidates.sort((a, b) => Math.abs((a.homeOvr || 120) - ovr) - Math.abs((b.homeOvr || 120) - ovr));
+
+    for (const candidate of candidates) {
+      const tx = await runTransaction(ref(db, `matches/${candidate.roomId}`), (current: OnlineRoomRecord | null) => {
+        if (!current || current.status !== 'waiting' || current.awayUsername || !current.homeConnected) {
+          return;
+        }
+        return {
+          ...current,
+          status: 'active',
+          awayUsername: username,
+          awayOvr: ovr,
+          awayLineup: lineup,
+          awayConnected: true,
+        };
+      });
+      if (tx.committed && tx.snapshot.exists()) {
+        await onDisconnect(ref(db, `matches/${candidate.roomId}/awayConnected`)).set(false);
+        return { ok: true, role: 'guest', room: tx.snapshot.val() as OnlineRoomRecord };
+      }
+    }
+
+    // No suitable opponent waiting: create a new quick-match waiting room
+    const roomId = `qm_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const roomData: OnlineRoomRecord = {
+      roomId,
+      mode: 'quick',
+      status: 'waiting',
+      createdAt: now,
+      homeUsername: username,
+      homeOvr: ovr,
+      homeLineup: lineup,
+      homeConnected: true,
+      awayConnected: false,
+    };
+    await set(ref(db, `matches/${roomId}`), roomData);
+    await onDisconnect(ref(db, `matches/${roomId}/homeConnected`)).set(false);
+    return { ok: true, role: 'host', roomId };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Matchmaking connection failed.',
+    };
+  }
+}
+
+export function attachRoomPresence(roomId: string, role: 'host' | 'guest'): () => void {
+  const field = role === 'host' ? 'homeConnected' : 'awayConnected';
+  const connRef = ref(db, `matches/${roomId}/${field}`);
+  const onDisc = onDisconnect(connRef);
+  void set(connRef, true);
+  void onDisc.set(false);
+
+  return () => {
+    void onDisc.cancel();
+  };
+}
+
+export function subscribeMatchRoom(
+  roomId: string,
+  callback: (room: OnlineRoomRecord | null) => void
+): Unsubscribe {
+  return onValue(ref(db, `matches/${roomId}`), (snap) => {
+    callback(snap.exists() ? (snap.val() as OnlineRoomRecord) : null);
+  });
+}
+
+export async function publishHostState(roomId: string, state: NetMatchState): Promise<void> {
+  try {
+    await set(ref(db, `matches/${roomId}/state`), state);
+  } catch {
+    // Ignore transient frame drop
+  }
+}
+
+export function subscribeHostState(
+  roomId: string,
+  callback: (state: NetMatchState | null) => void
+): Unsubscribe {
+  return onValue(ref(db, `matches/${roomId}/state`), (snap) => {
+    callback(snap.exists() ? (snap.val() as NetMatchState) : null);
+  });
+}
+
+export async function sendGuestInput(roomId: string, input: GuestInputPayload): Promise<void> {
+  try {
+    await set(ref(db, `matches/${roomId}/guestInput`), input);
+  } catch {
+    // Ignore transient frame drop
+  }
+}
+
+export function subscribeGuestInput(
+  roomId: string,
+  callback: (input: GuestInputPayload | null) => void
+): Unsubscribe {
+  return onValue(ref(db, `matches/${roomId}/guestInput`), (snap) => {
+    callback(snap.exists() ? (snap.val() as GuestInputPayload) : null);
+  });
+}
+
+export async function wipeMatchRoom(roomId: string): Promise<void> {
+  try {
+    await remove(ref(db, `matches/${roomId}`));
+  } catch {
+    // Ignore cleanup errors if room already removed
+  }
+}

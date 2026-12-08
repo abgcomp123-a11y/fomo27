@@ -1,0 +1,1122 @@
+import React, { useMemo, useState } from 'react';
+import { InventoryItem, Player, Squad } from '../types';
+import { PlayerCard, RankGemBadge } from '../components/PlayerCard';
+import {
+  BENCH_SLOT_COUNT,
+  FORMATION_433_SLOTS,
+  getPositionCategory,
+  isNaturalPositionFit,
+  PositionCategory,
+} from '../data/formations';
+import {
+  getNextRankCost,
+  getOutOfPositionPenalty,
+  getRankTierInfo,
+  getRankedPlayer,
+  MAX_PLAYER_RANK,
+  STAT_BOOST_PER_RANK,
+  TeamOvrBreakdown,
+} from '../utils/teamOvr';
+import {
+  Users,
+  Plus,
+  Trash2,
+  Zap,
+  ArrowRightLeft,
+  UserPlus,
+  UserMinus,
+  X,
+  ArrowUpDown,
+  Check,
+  AlertTriangle,
+  ArrowUpCircle,
+  Info,
+  Star,
+} from 'lucide-react';
+
+export type SquadSlotTarget =
+  | { kind: 'pitch'; key: string }
+  | { kind: 'bench'; index: number };
+
+interface MyClubScreenProps {
+  squad: Squad;
+  teamOvr: number;
+  teamOvrBreakdown: TeamOvrBreakdown;
+  coins: number;
+  rankUpPoints: number;
+  playersDb: Player[];
+  userInventory: InventoryItem[];
+  onAssignSlot: (target: SquadSlotTarget, instanceId: string | null) => void;
+  onSwapSlots: (slotA: SquadSlotTarget, slotB: SquadSlotTarget) => void;
+  onTrainPlayer: (instanceId: string) => boolean;
+  onRankUpPlayer: (instanceId: string) => {
+    success: boolean;
+    newRank?: number;
+    cost?: number;
+    reason?: string;
+  };
+  onSellPlayer: (instanceId: string) => void;
+}
+
+const isSameSlot = (a: SquadSlotTarget | null, b: SquadSlotTarget | null) => {
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === 'pitch'
+    ? a.key === (b as { kind: 'pitch'; key: string }).key
+    : a.index === (b as { kind: 'bench'; index: number }).index;
+};
+
+export const MyClubScreen: React.FC<MyClubScreenProps> = ({
+  squad,
+  teamOvr,
+  teamOvrBreakdown,
+  coins,
+  rankUpPoints,
+  playersDb,
+  userInventory,
+  onAssignSlot,
+  onSwapSlots,
+  onTrainPlayer,
+  onRankUpPlayer,
+  onSellPlayer,
+}) => {
+  const [activeTab, setActiveTab] = useState<'lineup' | 'inventory'>('lineup');
+  const [selectedSlot, setSelectedSlot] = useState<SquadSlotTarget | null>(null);
+  const [drawerTargetSlot, setDrawerTargetSlot] = useState<SquadSlotTarget | null>(null);
+  const [dragSourceSlot, setDragSourceSlot] = useState<SquadSlotTarget | null>(null);
+  const [detailsInstanceId, setDetailsInstanceId] = useState<string | null>(null);
+  const [modalFeedback, setModalFeedback] = useState<{
+    tone: 'success' | 'warn';
+    text: string;
+  } | null>(null);
+  const [showOvrTooltip, setShowOvrTooltip] = useState(false);
+
+  const [posFilter, setPosFilter] = useState<'ALL' | PositionCategory>('ALL');
+  const [ovrSortDesc, setOvrSortDesc] = useState<boolean>(true);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const benchSlots = useMemo(
+    () => Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+    [squad.bench]
+  );
+
+  const resolvedInventory = useMemo(() => {
+    return userInventory
+      .map((inv) => {
+        const base = playersDb.find((p) => p.id === inv.playerId);
+        if (!base) return null;
+        const rank = Math.max(0, Math.min(MAX_PLAYER_RANK, inv.rank ?? 0));
+        const rankedPlayer = getRankedPlayer(base, rank, inv.level);
+        return {
+          ...inv,
+          rank,
+          player: base,
+          rankedPlayer,
+          basePlusLevelOvr: base.ovr + Math.max(0, inv.level - 1),
+          effectiveOvr: rankedPlayer.ovr,
+          category: getPositionCategory(base.position),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [userInventory, playersDb]);
+
+  const inventoryByInstance = useMemo(() => {
+    const map = new Map<string, (typeof resolvedInventory)[number]>();
+    resolvedInventory.forEach((item) => map.set(item.instanceId, item));
+    return map;
+  }, [resolvedInventory]);
+
+  // Track where each instanceId is currently slotted
+  const slotLocationByInstance = useMemo(() => {
+    const map = new Map<string, string>();
+    FORMATION_433_SLOTS.forEach((slot) => {
+      const id = squad.positions[slot.key];
+      if (id) map.set(id, slot.label);
+    });
+    benchSlots.forEach((id, idx) => {
+      if (id) map.set(id, `SUB ${idx + 1}`);
+    });
+    return map;
+  }, [squad.positions, benchSlots]);
+
+  const filledStartersCount = useMemo(
+    () =>
+      FORMATION_433_SLOTS.filter((slot) => {
+        const id = squad.positions[slot.key];
+        return Boolean(id && inventoryByInstance.has(id));
+      }).length,
+    [squad.positions, inventoryByInstance]
+  );
+
+  const getSlotInstanceId = (slot: SquadSlotTarget | null): string | null => {
+    if (!slot) return null;
+    return slot.kind === 'pitch' ? squad.positions[slot.key] ?? null : benchSlots[slot.index] ?? null;
+  };
+
+  const getSlotLabel = (slot: SquadSlotTarget): string => {
+    if (slot.kind === 'bench') return `SUB ${slot.index + 1}`;
+    const found = FORMATION_433_SLOTS.find((s) => s.key === slot.key);
+    return found ? found.label : slot.key;
+  };
+
+  const handleSlotClick = (slot: SquadSlotTarget) => {
+    const clickedInstanceId = getSlotInstanceId(slot);
+
+    if (selectedSlot) {
+      if (isSameSlot(selectedSlot, slot)) {
+        setSelectedSlot(null);
+        return;
+      }
+      onSwapSlots(selectedSlot, slot);
+      setSelectedSlot(null);
+      return;
+    }
+
+    if (clickedInstanceId) {
+      setSelectedSlot(slot);
+    } else {
+      setDrawerTargetSlot(slot);
+    }
+  };
+
+  const handleOpenDrawerForSlot = (slot: SquadSlotTarget) => {
+    setSelectedSlot(null);
+    setDrawerTargetSlot(slot);
+  };
+
+  const handleRemoveSlotToReserves = (slot: SquadSlotTarget) => {
+    onAssignSlot(slot, null);
+    setSelectedSlot(null);
+  };
+
+  const handleTrainWithFeedback = (instanceId: string) => {
+    const ok = onTrainPlayer(instanceId);
+    if (!ok) {
+      setNotice('Need 10,000 Coins to train a player (+1 OVR).');
+    } else {
+      setNotice(null);
+    }
+  };
+
+  const openPlayerDetailsModal = (instanceId: string) => {
+    setModalFeedback(null);
+    setDetailsInstanceId(instanceId);
+  };
+
+  const handleRankUpClick = (instanceId: string) => {
+    const res = onRankUpPlayer(instanceId);
+    if (res.success && res.newRank !== undefined) {
+      const info = getRankTierInfo(res.newRank);
+      setModalFeedback({
+        tone: 'success',
+        text: `Ranked up to Rank ${res.newRank} (${info.label})! +1 OVR & +${STAT_BOOST_PER_RANK} to all face stats.`,
+      });
+    } else {
+      setModalFeedback({
+        tone: 'warn',
+        text: res.reason || 'Unable to rank up this player.',
+      });
+    }
+  };
+
+  const filteredSortedInventory = useMemo(() => {
+    return resolvedInventory
+      .filter((item) => (posFilter === 'ALL' ? true : item.category === posFilter))
+      .sort((a, b) =>
+        ovrSortDesc
+          ? b.effectiveOvr - a.effectiveOvr || a.player.shortName.localeCompare(b.player.shortName)
+          : a.effectiveOvr - b.effectiveOvr || a.player.shortName.localeCompare(b.player.shortName)
+      );
+  }, [resolvedInventory, posFilter, ovrSortDesc]);
+
+  const selectedInstanceId = getSlotInstanceId(selectedSlot);
+  const selectedEntry = selectedInstanceId ? inventoryByInstance.get(selectedInstanceId) ?? null : null;
+  const selectedSlotSpec =
+    selectedSlot && selectedSlot.kind === 'pitch'
+      ? FORMATION_433_SLOTS.find((s) => s.key === selectedSlot.key) ?? null
+      : null;
+  const selectedFitOk =
+    selectedSlot && selectedSlot.kind === 'pitch' && selectedEntry
+      ? isNaturalPositionFit(selectedEntry.player.position, selectedSlot.key)
+      : true;
+  const selectedPenalty =
+    selectedSlotSpec && selectedEntry
+      ? getOutOfPositionPenalty(selectedEntry.player.position, selectedSlotSpec.naturalPos)
+      : 0;
+
+  const modalEntry = detailsInstanceId ? inventoryByInstance.get(detailsInstanceId) ?? null : null;
+
+  const getRarityBorder = (rarity: Player['rarity']) => {
+    switch (rarity) {
+      case 'Icon':
+        return 'border-amber-400 bg-gradient-to-b from-amber-500/35 via-slate-900 to-amber-950/90';
+      case 'TOTY':
+        return 'border-cyan-400 bg-gradient-to-b from-cyan-500/35 via-slate-900 to-blue-950/90';
+      case 'UCL':
+        return 'border-indigo-400 bg-gradient-to-b from-indigo-500/35 via-slate-900 to-purple-950/90';
+      case 'Heroes':
+        return 'border-red-400 bg-gradient-to-b from-red-500/35 via-slate-900 to-amber-950/90';
+      default:
+        return 'border-slate-400 bg-gradient-to-b from-slate-700/40 via-slate-900 to-slate-950';
+    }
+  };
+
+  return (
+    <div className="h-full w-full max-w-6xl mx-auto px-6 py-2.5 flex flex-col justify-between overflow-hidden text-white select-none animate-in fade-in duration-300">
+      {/* Header & Tabs */}
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 relative">
+          <h2 className="text-lg font-black tracking-tight flex items-center gap-2 uppercase">
+            <Users className="w-4 h-4 text-cyan-400" />
+            MY CLUB
+          </h2>
+
+          {/* Squad Badge + Authentic FC Mobile Team OVR Breakdown Tooltip */}
+          <div
+            onMouseEnter={() => setShowOvrTooltip(true)}
+            onMouseLeave={() => setShowOvrTooltip(false)}
+            onClick={() => setShowOvrTooltip((prev) => !prev)}
+            className="relative flex items-center gap-2 text-xs font-bold tabular-nums bg-slate-900/90 border border-slate-700 hover:border-amber-400/60 px-3 py-1 rounded-xl cursor-pointer transition-colors"
+          >
+            <span className="text-cyan-300">{squad.formation}</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-slate-200">XI {filledStartersCount}/11</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-amber-400 font-mono font-black flex items-center gap-1">
+              OVR {teamOvr}
+              <Info className="w-3.5 h-3.5 text-amber-300/80" />
+            </span>
+
+            {showOvrTooltip && (
+              <div className="absolute top-full left-0 mt-2 z-50 w-80 rounded-2xl bg-[#090f1d] border border-amber-400/50 p-3.5 shadow-[0_12px_36px_rgba(0,0,0,0.85)] text-left cursor-default">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2 mb-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
+                    FC Mobile Team OVR Formula
+                  </span>
+                  <span className="text-xs font-black font-mono text-white">
+                    {teamOvr} OVR
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs font-mono bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 mb-2">
+                  <span className="text-slate-200">
+                    Base OVR: <strong className="text-cyan-300">{teamOvrBreakdown.avgBaseOvr}</strong>
+                  </span>
+                  <span className="text-slate-500">+</span>
+                  <span className="text-slate-200">
+                    Rank Bonus: <strong className="text-purple-300">+{teamOvrBreakdown.avgRankBonus}</strong>
+                  </span>
+                  <span className="text-slate-500">=</span>
+                  <span className="text-amber-400 font-black">{teamOvrBreakdown.totalOvr}</span>
+                </div>
+                <p className="text-[10px] text-slate-300 leading-relaxed">
+                  Calculated across{' '}
+                  <strong className="text-white">
+                    {teamOvrBreakdown.activeCount} active players
+                  </strong>{' '}
+                  ({teamOvrBreakdown.starterCount} XI + {teamOvrBreakdown.benchCount} Bench) using
+                  ceil averages.
+                  {teamOvrBreakdown.totalPenalty > 0 && (
+                    <span className="block text-amber-300 mt-1">
+                      Out-of-position penalty total: -{teamOvrBreakdown.totalPenalty} OVR across
+                      starters.
+                    </span>
+                  )}
+                </p>
+                <p className="text-[10px] text-slate-400 mt-1.5">
+                  Tip: Rank up cards or remove lower-OVR bench substitutes to boost Team OVR.
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-2.5 py-1 rounded-xl text-[11px] font-mono font-black text-purple-200 tabular-nums">
+            <ArrowUpCircle className="w-3.5 h-3.5 text-purple-300" />
+            <span>{rankUpPoints.toLocaleString()} Rank-Up</span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {notice && (
+            <div className="px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px] font-semibold flex items-center gap-2">
+              <span>{notice}</span>
+              <button onClick={() => setNotice(null)} className="hover:text-white">
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex bg-slate-900 border border-slate-800 p-1 rounded-xl">
+            <button
+              onClick={() => setActiveTab('lineup')}
+              className={`px-3 py-1 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                activeTab === 'lineup'
+                  ? 'bg-cyan-500 text-slate-950 shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Starting XI & Bench
+            </button>
+            <button
+              onClick={() => {
+                setSelectedSlot(null);
+                setActiveTab('inventory');
+              }}
+              className={`px-3 py-1 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                activeTab === 'inventory'
+                  ? 'bg-cyan-500 text-slate-950 shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Inventory ({userInventory.length})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {activeTab === 'lineup' ? (
+        <div className="grid grid-cols-12 gap-3.5 my-auto items-stretch h-[355px]">
+          {/* Left: 2D Landscape Pitch with 11 Interactive Slots */}
+          <div className="col-span-8 relative rounded-2xl bg-gradient-to-r from-emerald-950 via-emerald-900/95 to-emerald-950 border-2 border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.18)] overflow-hidden">
+            {/* Pitch Markings */}
+            <div className="absolute inset-3 border border-white/20 rounded-xl pointer-events-none" />
+            <div className="absolute inset-y-3 left-1/2 w-px bg-white/20 pointer-events-none" />
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 rounded-full border border-white/20 pointer-events-none" />
+            <div className="absolute top-1/2 left-3 -translate-y-1/2 w-12 h-32 border border-l-0 border-white/20 pointer-events-none" />
+            <div className="absolute top-1/2 right-3 -translate-y-1/2 w-12 h-32 border border-r-0 border-white/20 pointer-events-none" />
+
+            {/* Helper instruction ribbon */}
+            <div className="absolute top-2 left-4 z-10 text-[10px] font-bold text-emerald-100/80 bg-black/45 px-2.5 py-0.5 rounded border border-white/10 pointer-events-none">
+              {selectedSlot
+                ? `Selected ${getSlotLabel(selectedSlot)} — Tap or drop on any Pitch or Bench slot to swap`
+                : 'Tap or drag to swap · Double-tap or click Rank Up for player details'}
+            </div>
+
+            {FORMATION_433_SLOTS.map((slot) => {
+              const target: SquadSlotTarget = { kind: 'pitch', key: slot.key };
+              const instanceId = squad.positions[slot.key];
+              const entry = instanceId ? inventoryByInstance.get(instanceId) ?? null : null;
+              const isSelected = isSameSlot(selectedSlot, target);
+              const isNatural = entry ? isNaturalPositionFit(entry.player.position, slot.key) : true;
+
+              return (
+                <div
+                  key={slot.key}
+                  style={{ top: slot.top, left: slot.left }}
+                  draggable={Boolean(entry)}
+                  onDragStart={() => setDragSourceSlot(target)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragSourceSlot) {
+                      onSwapSlots(dragSourceSlot, target);
+                      setDragSourceSlot(null);
+                      setSelectedSlot(null);
+                    }
+                  }}
+                  onClick={() => handleSlotClick(target)}
+                  onDoubleClick={() => {
+                    if (entry) openPlayerDetailsModal(entry.instanceId);
+                  }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer transition-transform ${
+                    isSelected ? 'z-30 scale-110' : 'z-20 hover:scale-105'
+                  }`}
+                >
+                  {entry ? (
+                    <div
+                      className={`w-[66px] rounded-xl border px-1.5 py-1 flex flex-col items-center shadow-lg relative ${getRarityBorder(
+                        entry.player.rarity
+                      )} ${
+                        isSelected
+                          ? 'ring-2 ring-cyan-300 shadow-[0_0_20px_rgba(34,211,238,0.6)]'
+                          : ''
+                      }`}
+                    >
+                      {/* Top row: OVR + Natural Position Fit indicator */}
+                      <div className="w-full flex items-center justify-between leading-none">
+                        <span className="text-[11px] font-black font-mono text-white tabular-nums">
+                          {entry.effectiveOvr}
+                        </span>
+                        <span
+                          title={
+                            isNatural
+                              ? `Natural ${slot.label}`
+                              : `Out of Position (${entry.player.position} in ${slot.label})`
+                          }
+                          className={`px-1 py-0.5 rounded text-[8px] font-black uppercase leading-none ${
+                            isNatural
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-amber-400 text-slate-950'
+                          }`}
+                        >
+                          {entry.player.position}
+                        </span>
+                      </div>
+
+                      <span className="text-[9px] font-extrabold text-white truncate max-w-[58px] mt-1 leading-tight">
+                        {entry.player.shortName}
+                      </span>
+
+                      <div className="flex items-center justify-center gap-1 mt-0.5">
+                        <span className="text-[8px] font-bold text-slate-300/90 uppercase tracking-wider leading-none">
+                          {slot.label}
+                        </span>
+                        {entry.rank > 0 && <RankGemBadge rank={entry.rank} size="xs" />}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`w-[58px] h-[54px] rounded-xl bg-black/60 border border-dashed flex flex-col items-center justify-center transition-colors ${
+                        selectedSlot
+                          ? 'border-cyan-400 text-cyan-300 bg-cyan-500/15'
+                          : 'border-emerald-400/70 text-emerald-300 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span className="text-[9px] font-black mt-0.5">{slot.label}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Right: Slot Inspector & 7-Player Substitutes Bench */}
+          <div className="col-span-4 flex flex-col justify-between gap-2.5">
+            {/* Slot Inspector Card */}
+            <div className="rounded-2xl bg-[#0a101d] border border-slate-800 p-3 flex flex-col justify-between min-h-[156px]">
+              {selectedSlot && selectedEntry ? (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-base font-black font-mono text-amber-400 tabular-nums">
+                          {selectedEntry.effectiveOvr}
+                        </span>
+                        {selectedEntry.rank > 0 && (
+                          <RankGemBadge rank={selectedEntry.rank} size="sm" />
+                        )}
+                        <span className="text-xs font-black text-white truncate max-w-[130px]">
+                          {selectedEntry.player.name}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        {selectedEntry.player.club} · Rank {selectedEntry.rank} ({getRankTierInfo(selectedEntry.rank).label})
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {selectedSlot.kind === 'pitch' && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase flex items-center gap-1 ${
+                            selectedFitOk
+                              ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
+                              : 'bg-amber-500/20 border border-amber-400/50 text-amber-300'
+                          }`}
+                        >
+                          {selectedFitOk ? (
+                            <Check className="w-2.5 h-2.5" />
+                          ) : (
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                          )}
+                          {selectedFitOk
+                            ? `In Pos`
+                            : `-${selectedPenalty} OVR`}
+                        </span>
+                      )}
+                      <button
+                        onClick={() => setSelectedSlot(null)}
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-cyan-300/90 my-1.5 flex items-center gap-1">
+                    <ArrowRightLeft className="w-3 h-3 shrink-0" />
+                    Tap any other Pitch or Bench slot to swap.
+                  </p>
+
+                  <div className="grid grid-cols-4 gap-1.5">
+                    <button
+                      onClick={() => openPlayerDetailsModal(selectedEntry.instanceId)}
+                      className="py-1.5 px-1.5 rounded-lg bg-gradient-to-r from-purple-500 to-fuchsia-500 hover:brightness-110 text-white font-black text-[10px] flex items-center justify-center gap-1 whitespace-nowrap"
+                    >
+                      <ArrowUpCircle className="w-3 h-3" />
+                      Rank Up
+                    </button>
+                    <button
+                      onClick={() => handleOpenDrawerForSlot(selectedSlot)}
+                      className="py-1.5 px-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px] flex items-center justify-center gap-1 whitespace-nowrap"
+                    >
+                      <UserPlus className="w-3 h-3" />
+                      Replace
+                    </button>
+                    <button
+                      onClick={() => handleTrainWithFeedback(selectedEntry.instanceId)}
+                      className="py-1.5 px-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-bold text-[10px] flex items-center justify-center gap-1 whitespace-nowrap"
+                    >
+                      <Zap className="w-3 h-3" />
+                      Train
+                    </button>
+                    <button
+                      onClick={() => handleRemoveSlotToReserves(selectedSlot)}
+                      className="py-1.5 px-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 font-bold text-[10px] flex items-center justify-center gap-1 whitespace-nowrap"
+                    >
+                      <UserMinus className="w-3 h-3" />
+                      Remove
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-col justify-between h-full">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400">
+                      Squad Controls
+                    </span>
+                    <h3 className="text-xs font-black text-white mt-0.5">
+                      Tap a Slot to Manage, Rank Up, or Swap
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                      Select any player to Rank Up (+1 OVR &amp; +4 all stats), replace from Inventory, or swap Pitch &amp; Bench slots.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-[10px] pt-2 border-t border-white/10">
+                    <span className="flex items-center gap-1 text-emerald-300 font-bold">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                      Natural Fit (0)
+                    </span>
+                    <span className="flex items-center gap-1 text-amber-300 font-bold">
+                      <span className="w-2 h-2 rounded-full bg-amber-400" />
+                      Out of Pos (-1/-2)
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bench Panel (7 Substitutes) */}
+            <div className="rounded-2xl bg-[#0a101d] border border-slate-800 p-2.5 flex-1 flex flex-col justify-between">
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[11px] font-black uppercase tracking-wider text-slate-200">
+                  Substitutes Bench ({benchSlots.filter(Boolean).length}/{BENCH_SLOT_COUNT})
+                </span>
+                <button
+                  onClick={() => {
+                    const unused = resolvedInventory
+                      .filter((item) => !slotLocationByInstance.has(item.instanceId))
+                      .sort((a, b) => b.effectiveOvr - a.effectiveOvr);
+                    let ptr = 0;
+                    benchSlots.forEach((existingId, idx) => {
+                      if (!existingId && ptr < unused.length) {
+                        onAssignSlot({ kind: 'bench', index: idx }, unused[ptr].instanceId);
+                        ptr++;
+                      }
+                    });
+                  }}
+                  className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-[9px] font-black uppercase text-cyan-300"
+                >
+                  Auto-Fill
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 my-auto">
+                {benchSlots.map((instId, idx) => {
+                  const target: SquadSlotTarget = { kind: 'bench', index: idx };
+                  const entry = instId ? inventoryByInstance.get(instId) ?? null : null;
+                  const isSelected = isSameSlot(selectedSlot, target);
+
+                  return (
+                    <div
+                      key={idx}
+                      draggable={Boolean(entry)}
+                      onDragStart={() => setDragSourceSlot(target)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragSourceSlot) {
+                          onSwapSlots(dragSourceSlot, target);
+                          setDragSourceSlot(null);
+                          setSelectedSlot(null);
+                        }
+                      }}
+                      onClick={() => handleSlotClick(target)}
+                      onDoubleClick={() => {
+                        if (entry) openPlayerDetailsModal(entry.instanceId);
+                      }}
+                      className={`h-[66px] rounded-xl border p-1 flex flex-col items-center justify-between cursor-pointer transition-all ${
+                        entry
+                          ? `${getRarityBorder(entry.player.rarity)} ${
+                              isSelected ? 'ring-2 ring-cyan-300 scale-105' : 'hover:scale-105'
+                            }`
+                          : selectedSlot
+                          ? 'bg-cyan-500/10 border-dashed border-cyan-400/70 text-cyan-300 justify-center'
+                          : 'bg-slate-900/70 border-dashed border-slate-700 text-slate-400 hover:border-slate-500 justify-center'
+                      }`}
+                    >
+                      {entry ? (
+                        <>
+                          <div className="w-full flex items-center justify-between leading-none px-0.5">
+                            <span className="text-[10px] font-black font-mono text-white tabular-nums">
+                              {entry.effectiveOvr}
+                            </span>
+                            <span className="text-[8px] font-black text-cyan-200 uppercase">
+                              {entry.player.position}
+                            </span>
+                          </div>
+                          <span className="text-[9px] font-extrabold text-white truncate max-w-full">
+                            {entry.player.shortName}
+                          </span>
+                          <div className="flex items-center justify-center gap-1 leading-none">
+                            <span className="text-[7px] font-bold text-slate-300 uppercase leading-none">
+                              SUB {idx + 1}
+                            </span>
+                            {entry.rank > 0 && <RankGemBadge rank={entry.rank} size="xs" />}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          <span className="text-[8px] font-bold mt-0.5">SUB {idx + 1}</span>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Full Club Inventory Tab */
+        <div className="flex flex-col gap-2.5 flex-1 overflow-hidden pt-2">
+          {/* Filter & Sort Controls */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {(['ALL', 'FWD', 'MID', 'DEF', 'GK'] as const).map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => setPosFilter(cat)}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                    posFilter === cat
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+              <span className="text-[11px] text-slate-400 ml-2">
+                Click any player card to open Details &amp; Rank Up
+              </span>
+            </div>
+
+            <button
+              onClick={() => setOvrSortDesc((prev) => !prev)}
+              className="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400 text-xs font-bold text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-cyan-400" />
+              OVR {ovrSortDesc ? 'High → Low' : 'Low → High'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-5 gap-2.5 overflow-y-auto pr-1 pb-2 flex-1">
+            {filteredSortedInventory.map((item) => {
+              const assignedLoc = slotLocationByInstance.get(item.instanceId);
+              return (
+                <div
+                  key={item.instanceId}
+                  className="flex flex-col items-center bg-slate-900/90 border border-slate-800 hover:border-purple-400/60 p-2 rounded-2xl relative transition-colors"
+                >
+                  <div className="w-full flex items-center justify-between mb-1 px-1">
+                    <span
+                      className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                        assignedLoc
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {assignedLoc || 'Reserves'}
+                    </span>
+                    <span className="text-[9px] font-mono text-slate-400">
+                      {item.rank > 0 ? `R${item.rank}` : `Lvl ${item.level}`}
+                    </span>
+                  </div>
+
+                  <div className="scale-[0.88] origin-top -mb-3">
+                    <PlayerCard
+                      player={item.player}
+                      rank={item.rank}
+                      level={item.level}
+                      size="sm"
+                      onClick={() => openPlayerDetailsModal(item.instanceId)}
+                    />
+                  </div>
+
+                  <div className="w-full grid grid-cols-2 gap-1 mt-2">
+                    <button
+                      onClick={() => openPlayerDetailsModal(item.instanceId)}
+                      className="py-1 bg-gradient-to-r from-purple-500 to-fuchsia-500 hover:brightness-110 text-white font-black text-[9px] rounded-lg flex items-center justify-center gap-1"
+                    >
+                      <ArrowUpCircle className="w-3 h-3" /> Rank Up
+                    </button>
+                    <button
+                      onClick={() => onSellPlayer(item.instanceId)}
+                      className="py-1 bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-[9px] rounded-lg border border-red-500/40 flex items-center justify-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" /> Sell
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Player Details & Rank Up Modal */}
+      {modalEntry && (() => {
+        const currentRank = modalEntry.rank;
+        const currentTier = getRankTierInfo(currentRank);
+        const nextRank = currentRank < MAX_PLAYER_RANK ? currentRank + 1 : null;
+        const nextTier = nextRank !== null ? getRankTierInfo(nextRank) : null;
+        const nextCost = getNextRankCost(currentRank);
+        const canAfford = nextCost !== null && rankUpPoints >= nextCost;
+        const assignedLoc = slotLocationByInstance.get(modalEntry.instanceId);
+
+        const statRows = [
+          { label: 'PAC', val: modalEntry.rankedPlayer.pace },
+          { label: 'SHO', val: modalEntry.rankedPlayer.shooting },
+          { label: 'PAS', val: modalEntry.rankedPlayer.passing },
+          { label: 'DRI', val: modalEntry.rankedPlayer.dribbling },
+          { label: 'DEF', val: modalEntry.rankedPlayer.defending },
+          { label: 'PHY', val: modalEntry.rankedPlayer.physical },
+        ];
+
+        return (
+          <div
+            onClick={() => setDetailsInstanceId(null)}
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-[#0b1220] border border-purple-500/40 rounded-3xl p-5 shadow-[0_0_50px_rgba(168,85,247,0.28)] flex flex-col gap-4"
+            >
+              {/* Modal Top Bar */}
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/50 flex items-center justify-center">
+                    <ArrowUpCircle className="w-5 h-5 text-purple-300" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-white uppercase tracking-wide">
+                      Player Details &amp; Rank Up
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      {assignedLoc ? `Equipped: ${assignedLoc}` : 'Club Reserves'} · +1 OVR &amp; +4 to all face stats per rank
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-3 py-1.5 rounded-xl text-xs font-mono font-black text-purple-200 tabular-nums">
+                    <ArrowUpCircle className="w-3.5 h-3.5 text-purple-300" />
+                    <span>{rankUpPoints.toLocaleString()} Rank-Up Pts</span>
+                  </div>
+                  <button
+                    onClick={() => setDetailsInstanceId(null)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {modalFeedback && (
+                <div
+                  className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center justify-between ${
+                    modalFeedback.tone === 'success'
+                      ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                      : 'bg-amber-500/15 border-amber-400/50 text-amber-200'
+                  }`}
+                >
+                  <span>{modalFeedback.text}</span>
+                  <button onClick={() => setModalFeedback(null)} className="hover:text-white">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-12 gap-5 items-center">
+                {/* Left: PlayerCard + Rank Tier Progression */}
+                <div className="col-span-5 flex flex-col items-center gap-3 bg-slate-950/60 border border-slate-800 rounded-2xl p-4">
+                  <PlayerCard
+                    player={modalEntry.player}
+                    rank={currentRank}
+                    level={modalEntry.level}
+                    size="lg"
+                  />
+
+                  {/* Rank Tiers 0..5 */}
+                  <div className="w-full flex items-center justify-between gap-1 pt-2 border-t border-white/10">
+                    {[0, 1, 2, 3, 4, 5].map((tier) => {
+                      const tInfo = getRankTierInfo(tier);
+                      const isCurrent = tier === currentRank;
+                      const isReached = tier <= currentRank;
+                      return (
+                        <div
+                          key={tier}
+                          className={`flex-1 py-1.5 rounded-lg border flex flex-col items-center justify-center gap-1 transition-all ${
+                            isCurrent
+                              ? `${tInfo.pillBg} ring-1 ring-white/50`
+                              : isReached
+                              ? 'bg-slate-800/80 border-slate-600'
+                              : 'bg-slate-900/50 border-slate-800 opacity-50'
+                          }`}
+                        >
+                          {tier === 0 ? (
+                            <span className="text-[10px] font-black text-slate-300">0</span>
+                          ) : (
+                            <RankGemBadge rank={tier} size="xs" />
+                          )}
+                          <span className="text-[8px] font-bold uppercase text-slate-300">
+                            {tInfo.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Right: Bio, Stat Boosts (+4 per Rank), & Rank-Up Button */}
+                <div className="col-span-7 flex flex-col gap-3">
+                  <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 flex items-center justify-between">
+                    <div>
+                      <h4 className="text-lg font-black text-white leading-tight">
+                        {modalEntry.player.name}
+                      </h4>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {modalEntry.player.position} · {modalEntry.player.club} · {modalEntry.player.nation}
+                      </p>
+                      <div className="flex items-center gap-3 mt-1.5 text-[11px] text-amber-300 font-bold">
+                        <span className="flex items-center gap-1">
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                          {modalEntry.player.skillMoves}★ Skills
+                        </span>
+                        <span className="text-slate-500">·</span>
+                        <span>{modalEntry.player.weakFoot}★ Weak Foot</span>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                        Effective OVR
+                      </span>
+                      <span className="text-3xl font-black font-mono text-amber-400 leading-none">
+                        {modalEntry.effectiveOvr}
+                      </span>
+                      <span className="block text-[10px] font-mono text-slate-400 mt-1">
+                        Base {modalEntry.basePlusLevelOvr} + Rank {currentRank}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Face Stats with +4 Boost Preview */}
+                  <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300">
+                        Attributes ({currentTier.label} Rank · +{currentRank * STAT_BOOST_PER_RANK} All Stats)
+                      </span>
+                      {nextRank !== null && (
+                        <span className="text-[10px] font-bold text-emerald-300">
+                          Next Rank: +{STAT_BOOST_PER_RANK} Each
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {statRows.map((row) => (
+                        <div
+                          key={row.label}
+                          className="rounded-xl bg-slate-900 border border-slate-800 px-3 py-2 flex items-center justify-between font-mono"
+                        >
+                          <span className="text-[11px] font-bold text-slate-400">{row.label}</span>
+                          <div className="flex items-center gap-1">
+                            <span className="text-sm font-black text-white">{row.val}</span>
+                            {nextRank !== null && (
+                              <span className="text-[10px] font-bold text-emerald-400">
+                                → {row.val + STAT_BOOST_PER_RANK}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Rank-Up & Train Actions */}
+                  <div className="flex items-center gap-2.5">
+                    {nextRank !== null && nextTier !== null && nextCost !== null ? (
+                      <button
+                        onClick={() => handleRankUpClick(modalEntry.instanceId)}
+                        className={`flex-1 py-3 px-4 rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-between transition-all ${
+                          canAfford
+                            ? 'bg-gradient-to-r from-purple-500 via-fuchsia-500 to-amber-400 text-white shadow-[0_0_24px_rgba(168,85,247,0.45)] hover:brightness-110'
+                            : 'bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <ArrowUpCircle className="w-4 h-4" />
+                          Rank Up → Rank {nextRank} ({nextTier.label})
+                        </span>
+                        <span className="font-mono bg-black/35 px-2.5 py-0.5 rounded-lg">
+                          {nextCost.toLocaleString()} Pts
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex-1 py-3 px-4 rounded-xl bg-amber-500/20 border border-amber-400/60 text-amber-300 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2">
+                        <RankGemBadge rank={5} size="sm" />
+                        MAX RANK 5 (GOLD) ACHIEVED
+                      </div>
+                    )}
+
+                    <button
+                      onClick={() => handleTrainWithFeedback(modalEntry.instanceId)}
+                      title="Train (+1 Base OVR for 10,000 Coins)"
+                      className="py-3 px-4 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Zap className="w-4 h-4" />
+                      Train (10K)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Club Inventory Drawer Modal (for Adding or Replacing a Pitch/Bench Slot) */}
+      {drawerTargetSlot && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="w-full max-w-5xl max-h-[88vh] bg-[#0b1220] border border-cyan-500/40 rounded-2xl p-5 flex flex-col gap-3 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3 gap-3">
+              <div>
+                <h3 className="text-base font-black text-white uppercase">
+                  Assign Player to {getSlotLabel(drawerTargetSlot)}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Select any player from your Club Inventory. Swapping an already-slotted player moves them here cleanly.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {getSlotInstanceId(drawerTargetSlot) && (
+                  <button
+                    onClick={() => {
+                      onAssignSlot(drawerTargetSlot, null);
+                      setDrawerTargetSlot(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-xs font-bold text-red-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <UserMinus className="w-3.5 h-3.5" />
+                    Send Current to Reserves
+                  </button>
+                )}
+                <button
+                  onClick={() => setDrawerTargetSlot(null)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Filters + Sort */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {(['ALL', 'FWD', 'MID', 'DEF', 'GK'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setPosFilter(cat)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                      posFilter === cat
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={() => setOvrSortDesc((prev) => !prev)}
+                className="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400 text-xs font-bold text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 text-cyan-400" />
+                OVR {ovrSortDesc ? 'High → Low' : 'Low → High'}
+              </button>
+            </div>
+
+            {/* Inventory Grid */}
+            <div className="grid grid-cols-5 gap-3 overflow-y-auto pr-1 py-1">
+              {filteredSortedInventory.map((item) => {
+                const currentLoc = slotLocationByInstance.get(item.instanceId);
+                const naturalFit =
+                  drawerTargetSlot.kind === 'pitch'
+                    ? isNaturalPositionFit(item.player.position, drawerTargetSlot.key)
+                    : true;
+
+                return (
+                  <div
+                    key={item.instanceId}
+                    onClick={() => {
+                      onAssignSlot(drawerTargetSlot, item.instanceId);
+                      setDrawerTargetSlot(null);
+                    }}
+                    className="rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-cyan-400 p-2 flex flex-col items-center cursor-pointer transition-all"
+                  >
+                    <div className="w-full flex items-center justify-between mb-1 px-1">
+                      <span
+                        className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                          drawerTargetSlot.kind === 'bench'
+                            ? 'bg-slate-800 text-slate-300'
+                            : naturalFit
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        }`}
+                      >
+                        {drawerTargetSlot.kind === 'bench'
+                          ? item.player.position
+                          : naturalFit
+                          ? 'Natural Fit'
+                          : 'Out of Pos'}
+                      </span>
+                      <span className="text-[9px] font-bold text-cyan-300">
+                        {currentLoc || 'Reserves'}
+                      </span>
+                    </div>
+
+                    <div className="scale-[0.88] origin-top -mb-2">
+                      <PlayerCard
+                        player={item.player}
+                        rank={item.rank}
+                        level={item.level}
+                        size="sm"
+                        actionLabel={`Assign to ${getSlotLabel(drawerTargetSlot)}`}
+                        onAction={() => {
+                          onAssignSlot(drawerTargetSlot, item.instanceId);
+                          setDrawerTargetSlot(null);
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
