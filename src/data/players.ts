@@ -79,8 +79,8 @@ export const PLAYER_PORTRAIT_META: Record<string, PlayerPortraitMeta> = {
     "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
   },
   "Gianluigi Buffon": {
-    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d7/Norway_Italy_-_June_2025_A_44_%28Gianluigi_Buffon%29.jpg/500px-Norway_Italy_-_June_2025_A_44_%28Gianluigi_Buffon%29.jpg",
-    "imageCredit": "MichaelEmilio · CC BY 4.0"
+    "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/bb/Gianluigi_Buffon_wears_PUMA_evoPOWER_Tricks_%28cropped%29.jpg",
+    "imageCredit": "PUMA · CC BY 3.0"
   },
   "Gianluigi Donnarumma": {
     "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Norway_Italy_-_June_2025_A_17_%28Gianluigi_Donnarumma%29.jpg/500px-Norway_Italy_-_June_2025_A_17_%28Gianluigi_Donnarumma%29.jpg",
@@ -1305,7 +1305,9 @@ const RAW_PLAYERS_DATABASE: Player[] = [
     skillMoves: 5,
     weakFoot: 5,
     marketValue: 98000000,
-    starSigningExclusive: true
+    starSigningExclusive: true,
+    imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/5/58/Ronaldo_in_2018_%28cropped%29.jpg',
+    imageCredit: 'Антон Зайцев · CC BY-SA 3.0'
   },
   {
     id: 'p_star_ronaldo_lw_125',
