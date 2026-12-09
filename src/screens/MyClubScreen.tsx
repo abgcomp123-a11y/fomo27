@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { InventoryItem, Player, Squad } from '../types';
+import { InventoryItem, Player, PlayStyleId, Squad } from '../types';
 import { PlayerCard, RankGemBadge } from '../components/PlayerCard';
 import {
   ALL_FORMATIONS,
@@ -12,6 +12,15 @@ import {
   isNaturalPositionFit,
   PositionCategory,
 } from '../data/formations';
+import {
+  ALL_PLAYSTYLE_IDS,
+  getPlayerPlayStyles,
+  MAX_ACTIVE_PLAYSTYLES,
+  MAX_GOLD_PLAYSTYLES,
+  PLAYSTYLE_DEFINITIONS,
+  PLAYSTYLE_UNLOCK_LV1_COST,
+  PLAYSTYLE_UPGRADE_LV2_COST,
+} from '../data/playStyles';
 import {
   getActiveSquadNormalizedNames,
   getNextRankCost,
@@ -40,6 +49,7 @@ import {
   Star,
   ChevronDown,
   LayoutGrid,
+  Lock,
 } from 'lucide-react';
 
 export type SquadSlotTarget =
@@ -52,6 +62,7 @@ interface MyClubScreenProps {
   teamOvrBreakdown: TeamOvrBreakdown;
   coins: number;
   rankUpPoints: number;
+  playstylePoints: number;
   playersDb: Player[];
   userInventory: InventoryItem[];
   onAssignSlot: (target: SquadSlotTarget, instanceId: string | null) => void;
@@ -61,6 +72,15 @@ interface MyClubScreenProps {
   onRankUpPlayer: (instanceId: string) => {
     success: boolean;
     newRank?: number;
+    cost?: number;
+    reason?: string;
+  };
+  onUpgradePlayStyle: (
+    instanceId: string,
+    playStyleId: PlayStyleId
+  ) => {
+    success: boolean;
+    level?: 1 | 2;
     cost?: number;
     reason?: string;
   };
@@ -80,6 +100,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   teamOvrBreakdown,
   coins,
   rankUpPoints,
+  playstylePoints,
   playersDb,
   userInventory,
   onAssignSlot,
@@ -87,6 +108,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   onSelectFormation,
   onTrainPlayer,
   onRankUpPlayer,
+  onUpgradePlayStyle,
   onSellPlayer,
 }) => {
   const [activeTab, setActiveTab] = useState<'lineup' | 'inventory'>('lineup');
@@ -815,6 +837,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                       player={item.player}
                       rank={item.rank}
                       level={item.level}
+                      playstyleLevels={item.playstyleLevels}
                       size="sm"
                       onClick={() => openPlayerDetailsModal(item.instanceId)}
                     />
@@ -885,10 +908,14 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                  <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-3 py-1.5 rounded-xl text-xs font-mono font-black text-purple-200 tabular-nums">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 bg-yellow-500/15 border border-yellow-400/50 px-2.5 py-1.5 rounded-xl text-xs font-mono font-black text-yellow-200 tabular-nums">
+                    <span aria-hidden="true">⚡</span>
+                    <span>{playstylePoints.toLocaleString()} PP</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-2.5 py-1.5 rounded-xl text-xs font-mono font-black text-purple-200 tabular-nums">
                     <ArrowUpCircle className="w-3.5 h-3.5 text-purple-300" />
-                    <span>{rankUpPoints.toLocaleString()} Rank-Up Pts</span>
+                    <span>{rankUpPoints.toLocaleString()} Rank-Up</span>
                   </div>
                   <button
                     onClick={() => setDetailsInstanceId(null)}
@@ -914,13 +941,14 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
                 {/* Left: PlayerCard + Rank Tier Progression */}
                 <div className="md:col-span-5 flex flex-col items-center gap-3 bg-slate-950/60 border border-slate-800 rounded-2xl p-4">
                   <PlayerCard
                     player={modalEntry.player}
                     rank={currentRank}
                     level={modalEntry.level}
+                    playstyleLevels={modalEntry.playstyleLevels}
                     size="lg"
                   />
 
@@ -1020,6 +1048,189 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  {/* Interactive 7-PlayStyle Upgrade Section (Spend PP) */}
+                  {(() => {
+                    const activeStyles = getPlayerPlayStyles(
+                      modalEntry.player,
+                      modalEntry.playstyleLevels
+                    );
+                    const tierByStyle = new Map(activeStyles.map((ps) => [ps.id, ps.tier]));
+                    const activeCount = activeStyles.length;
+                    const goldCount = activeStyles.filter((ps) => ps.tier === 'gold').length;
+
+                    const handlePlayStyleUpgradeClick = (styleId: PlayStyleId) => {
+                      const res = onUpgradePlayStyle(modalEntry.instanceId, styleId);
+                      const def = PLAYSTYLE_DEFINITIONS[styleId];
+                      if (res.success) {
+                        setModalFeedback({
+                          tone: 'success',
+                          text:
+                            res.level === 2
+                              ? `Upgraded ${def.plusName} (Golden Lv.2+) for ${res.cost} PP!`
+                              : `Unlocked ${def.name} (Silver Lv.1) for ${res.cost} PP!`,
+                        });
+                      } else {
+                        setModalFeedback({
+                          tone: 'warn',
+                          text: res.reason || 'Unable to upgrade PlayStyle.',
+                        });
+                      }
+                    };
+
+                    return (
+                      <div className="rounded-2xl bg-slate-950/75 border border-yellow-500/30 p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                          <div>
+                            <div className="text-[11px] font-black uppercase tracking-wider text-yellow-300 flex items-center gap-1.5">
+                              <span>⚡ PlayStyles (Spend PP)</span>
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-0.5">
+                              Active {activeCount}/{MAX_ACTIVE_PLAYSTYLES} · Golden+ {goldCount}/{MAX_GOLD_PLAYSTYLES}
+                            </p>
+                          </div>
+                          <span className="text-[10px] font-mono font-bold text-yellow-200">
+                            50 PP Lv.1 · 100 PP Golden+
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col gap-2 max-h-[250px] overflow-y-auto pr-1">
+                          {ALL_PLAYSTYLE_IDS.map((styleId) => {
+                            const def = PLAYSTYLE_DEFINITIONS[styleId];
+                            const tier = tierByStyle.get(styleId);
+                            const isGold = tier === 'gold';
+                            const isSilver = tier === 'silver';
+                            const isLocked = !tier;
+
+                            const canUnlockLv1 =
+                              isLocked &&
+                              activeCount < MAX_ACTIVE_PLAYSTYLES &&
+                              playstylePoints >= PLAYSTYLE_UNLOCK_LV1_COST;
+                            const canUpgradeLv2 =
+                              isSilver &&
+                              goldCount < MAX_GOLD_PLAYSTYLES &&
+                              playstylePoints >= PLAYSTYLE_UPGRADE_LV2_COST;
+
+                            return (
+                              <div
+                                key={styleId}
+                                className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2.5 ${
+                                  isGold
+                                    ? 'bg-gradient-to-r from-amber-500/20 via-slate-900 to-yellow-950/40 border-amber-300/70 shadow-[0_0_16px_rgba(251,191,36,0.18)]'
+                                    : isSilver
+                                      ? 'bg-slate-900/95 border-slate-400/50'
+                                      : 'bg-slate-950/70 border-slate-800/80'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  {isGold ? (
+                                    <span
+                                      className="w-7 h-7 rounded-lg bg-amber-400/20 border border-amber-300 flex items-center justify-center shrink-0 mt-0.5"
+                                      title="Golden Diamond Lv.2+"
+                                    >
+                                      <span className="w-3.5 h-3.5 rotate-45 rounded-[2px] bg-gradient-to-br from-yellow-200 via-amber-400 to-yellow-600 border border-yellow-100 shadow-[0_0_8px_rgba(251,191,36,0.9)] inline-block" />
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className={`w-7 h-7 rounded-lg border flex items-center justify-center text-sm shrink-0 mt-0.5 ${
+                                        isSilver
+                                          ? 'bg-slate-800 border-slate-400 text-slate-100'
+                                          : 'bg-slate-900 border-slate-700 text-slate-500'
+                                      }`}
+                                    >
+                                      {isLocked ? <Lock className="w-3.5 h-3.5" /> : def.badgeIcon}
+                                    </span>
+                                  )}
+
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span
+                                        className={`text-xs font-black ${
+                                          isGold
+                                            ? 'text-amber-300'
+                                            : isSilver
+                                              ? 'text-white'
+                                              : 'text-slate-300'
+                                        }`}
+                                      >
+                                        {isGold ? def.plusName : def.name}
+                                      </span>
+                                      <span
+                                        className={`text-[9px] font-extrabold uppercase tracking-wider ${
+                                          isGold
+                                            ? 'text-amber-300'
+                                            : isSilver
+                                              ? 'text-cyan-300'
+                                              : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {isGold ? 'Golden Lv.2+' : isSilver ? 'Silver Lv.1' : 'Locked'}
+                                      </span>
+                                    </div>
+                                    <p className="text-[10px] text-slate-300 leading-snug mt-0.5">
+                                      {isGold ? def.goldSummary : def.silverSummary}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="shrink-0">
+                                  {isGold ? (
+                                    <span className="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
+                                      Max Gold+
+                                    </span>
+                                  ) : isSilver ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePlayStyleUpgradeClick(styleId)}
+                                      disabled={!canUpgradeLv2}
+                                      title={
+                                        goldCount >= MAX_GOLD_PLAYSTYLES
+                                          ? `Max ${MAX_GOLD_PLAYSTYLES} Golden Lv.2+ PlayStyles reached`
+                                          : playstylePoints < PLAYSTYLE_UPGRADE_LV2_COST
+                                            ? `Need ${PLAYSTYLE_UPGRADE_LV2_COST} PP`
+                                            : `Upgrade ${def.name} to Golden Lv.2+`
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all ${
+                                        canUpgradeLv2
+                                          ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 hover:brightness-110 shadow-[0_0_12px_rgba(251,191,36,0.4)] cursor-pointer'
+                                          : 'bg-slate-800 border border-slate-700 text-slate-400 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      {goldCount >= MAX_GOLD_PLAYSTYLES
+                                        ? 'Gold+ Full (2/2)'
+                                        : `Upgrade Golden Lv.2+ (${PLAYSTYLE_UPGRADE_LV2_COST} PP)`}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePlayStyleUpgradeClick(styleId)}
+                                      disabled={!canUnlockLv1}
+                                      title={
+                                        activeCount >= MAX_ACTIVE_PLAYSTYLES
+                                          ? `Max ${MAX_ACTIVE_PLAYSTYLES} active PlayStyles reached`
+                                          : playstylePoints < PLAYSTYLE_UNLOCK_LV1_COST
+                                            ? `Need ${PLAYSTYLE_UNLOCK_LV1_COST} PP`
+                                            : `Unlock ${def.name} Lv.1`
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider whitespace-nowrap transition-all ${
+                                        canUnlockLv1
+                                          ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 shadow-sm cursor-pointer'
+                                          : 'bg-slate-800 border border-slate-700 text-slate-400 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      {activeCount >= MAX_ACTIVE_PLAYSTYLES
+                                        ? 'Slots Full (3/3)'
+                                        : `Unlock Lv.1 (${PLAYSTYLE_UNLOCK_LV1_COST} PP)`}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Rank-Up & Train Actions */}
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -1191,6 +1402,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                         player={item.player}
                         rank={item.rank}
                         level={item.level}
+                        playstyleLevels={item.playstyleLevels}
                         size="sm"
                         actionLabel={
                           isDuplicateBlocked

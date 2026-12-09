@@ -24,6 +24,13 @@ import {
   wipeVsaRoom,
 } from '../services/firebaseService';
 import {
+  formatDivisionWithStars,
+  getDivisionFromStars,
+  getStarsInCurrentTier,
+  LEGENDARY_MIN_TIER_INDEX,
+  PROMOTION_PP_REWARD,
+} from '../utils/divisionRivals';
+import {
   Trophy,
   Zap,
   Play,
@@ -37,10 +44,16 @@ import {
   X,
   UserPlus,
   LogIn,
+  Star,
+  Flame,
 } from 'lucide-react';
 
 interface PlayScreenProps {
   divisionRank: DivisionRank;
+  h2hStars: number;
+  vsaStars: number;
+  h2hWinStreak: number;
+  vsaWinStreak: number;
   teamOvr: number;
   teamOvrBreakdown: TeamOvrBreakdown;
   squad: Squad;
@@ -56,7 +69,10 @@ interface PlayScreenProps {
 }
 
 export const PlayScreen: React.FC<PlayScreenProps> = ({
-  divisionRank,
+  h2hStars,
+  vsaStars,
+  h2hWinStreak,
+  vsaWinStreak,
   teamOvr,
   teamOvrBreakdown,
   squad,
@@ -421,33 +437,45 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     window.setTimeout(() => setCopiedCode(false), 1600);
   };
 
+  const h2hTier = getDivisionFromStars(h2hStars);
+  const vsaTier = getDivisionFromStars(vsaStars);
+  const h2hProgress = getStarsInCurrentTier(h2hStars);
+  const vsaProgress = getStarsInCurrentTier(vsaStars);
+  const bestTier = h2hStars >= vsaStars ? h2hTier : vsaTier;
+  const bestStars = Math.max(h2hStars, vsaStars);
+
   return (
     <div className="min-h-[100dvh] w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 pb-28 flex flex-col gap-5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
-      {/* Division Rank Header */}
+      {/* Star-Based Division Rivals Header */}
       <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border border-amber-500/40 px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400 shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400 shrink-0 shadow-[0_0_16px_rgba(251,191,36,0.3)]">
             <Trophy className="w-5 h-5" />
           </div>
           <div>
             <span className="text-[9px] uppercase font-extrabold text-amber-400 tracking-wider">Division Rivals</span>
-            <h3 className="text-sm font-black text-white">{divisionRank.name}</h3>
+            <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+              <span>{formatDivisionWithStars(bestStars)}</span>
+            </h3>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1 bg-yellow-500/15 border border-yellow-400/50 px-2.5 py-1 rounded-lg text-[11px] font-black text-yellow-200 shadow-[0_0_12px_rgba(250,204,21,0.2)]">
+            <span>⚡ +{PROMOTION_PP_REWARD} PP / Promotion</span>
+          </div>
           <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-2.5 py-1 rounded-lg text-[11px] font-bold text-purple-200">
             <ArrowUpCircle className="w-3.5 h-3.5 text-purple-300" />
-            <span>Win: +100 Rank-Up Pts</span>
+            <span>Win: +100 Rank-Up</span>
           </div>
           <div className="bg-slate-950/80 border border-cyan-500/40 px-3 py-1 rounded-xl text-xs font-mono">
-            <span className="text-cyan-300 font-black">Team OVR {teamOvr}</span>
-            <span className="text-slate-400 ml-2 text-[10px]">
+            <span className="text-cyan-300 font-black">OVR {teamOvr}</span>
+            <span className="text-slate-400 ml-1.5 text-[10px]">
               ({teamOvrBreakdown.avgBaseOvr} +{teamOvrBreakdown.avgRankBonus})
             </span>
           </div>
-          <span className="text-xs text-slate-300 font-mono">{divisionRank.fans.toLocaleString()} Fans</span>
-          <div className="w-8 h-8 rounded-full bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-300 font-bold text-xs">
-            IV
+          <div className="px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-300/60 flex items-center gap-1 text-amber-200 font-black text-xs font-mono shadow-[0_0_12px_rgba(251,191,36,0.25)]">
+            <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+            <span>{bestTier.isChampion ? bestStars : `${bestStars}★`}</span>
           </div>
         </div>
       </div>
@@ -456,7 +484,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 my-auto">
         {/* VS Attack (VSA) Card */}
         <div className="lg:col-span-6 rounded-2xl bg-gradient-to-br from-amber-950/60 via-slate-900 to-slate-900 border border-amber-500/50 p-5 shadow-[0_0_24px_rgba(251,191,36,0.16)] flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-400 shrink-0">
                 <Zap className="w-5 h-5" />
@@ -464,10 +492,53 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               <div>
                 <h4 className="text-lg font-black text-white tracking-wide">VS Attack (VSA)</h4>
                 <p className="text-[11px] text-slate-400">
-                  1:30 Local 60fps Attacking Chances · OVR ({teamOvr}) Chance Quality
+                  1:30 Attacking Chances · OVR ({teamOvr}) Chance Quality
                 </p>
               </div>
             </div>
+            <div className="text-right shrink-0">
+              <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-300/60 text-amber-200 text-xs font-black font-mono shadow-[0_0_10px_rgba(251,191,36,0.25)]">
+                <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                <span>{vsaTier.isChampion ? `FC Champ • ${vsaStars}` : `${vsaTier.name}`}</span>
+              </div>
+              {vsaWinStreak > 0 && vsaTier.index < LEGENDARY_MIN_TIER_INDEX && (
+                <p className="text-[10px] font-black text-orange-300 mt-1 flex items-center justify-end gap-1">
+                  <Flame className="w-3 h-3 text-orange-400" />
+                  {vsaWinStreak}W Streak {vsaWinStreak >= 2 ? '(Next Win: +2★!)' : ''}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* VSA Star Tier Progress Bar */}
+          <div className="rounded-xl bg-slate-950/75 border border-amber-500/25 px-3 py-2">
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="font-black text-amber-200">
+                {formatDivisionWithStars(vsaStars)}
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">
+                {vsaProgress.nextTierName
+                  ? `Next: ${vsaProgress.nextTierName} (+50 ⚡ PP)`
+                  : `Total ⭐ ${vsaStars}`}
+              </span>
+            </div>
+            {!vsaTier.isChampion && (
+              <div className="flex items-center gap-1.5">
+                {Array.from({ length: vsaProgress.required }, (_, idx) => {
+                  const filled = idx < vsaProgress.current;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex-1 h-2 rounded-full transition-all ${
+                        filled
+                          ? 'bg-gradient-to-r from-amber-400 to-yellow-300 shadow-[0_0_8px_rgba(251,191,36,0.6)]'
+                          : 'bg-slate-800'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Chance Quality Odds Summary */}
@@ -545,7 +616,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
         {/* Head-to-Head (H2H) Modes Panel */}
         <div className="lg:col-span-6 rounded-2xl bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-900 border border-cyan-500/50 p-5 shadow-[0_0_24px_rgba(6,182,212,0.16)] flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-400 shrink-0">
                 <Play className="w-5 h-5" />
@@ -557,6 +628,49 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                 </p>
               </div>
             </div>
+            <div className="text-right shrink-0">
+              <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-300/60 text-cyan-200 text-xs font-black font-mono shadow-[0_0_10px_rgba(6,182,212,0.25)]">
+                <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                <span>{h2hTier.isChampion ? `FC Champ • ${h2hStars}` : `${h2hTier.name}`}</span>
+              </div>
+              {h2hWinStreak > 0 && h2hTier.index < LEGENDARY_MIN_TIER_INDEX && (
+                <p className="text-[10px] font-black text-orange-300 mt-1 flex items-center justify-end gap-1">
+                  <Flame className="w-3 h-3 text-orange-400" />
+                  {h2hWinStreak}W Streak {h2hWinStreak >= 2 ? '(Next Win: +2★!)' : ''}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* H2H Star Tier Progress Bar */}
+          <div className="rounded-xl bg-slate-950/75 border border-cyan-500/25 px-3 py-2">
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="font-black text-cyan-200">
+                {formatDivisionWithStars(h2hStars)}
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">
+                {h2hProgress.nextTierName
+                  ? `Next: ${h2hProgress.nextTierName} (+50 ⚡ PP)`
+                  : `Total ⭐ ${h2hStars}`}
+              </span>
+            </div>
+            {!h2hTier.isChampion && (
+              <div className="flex items-center gap-1.5">
+                {Array.from({ length: h2hProgress.required }, (_, idx) => {
+                  const filled = idx < h2hProgress.current;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex-1 h-2 rounded-full transition-all ${
+                        filled
+                          ? 'bg-gradient-to-r from-cyan-400 to-amber-300 shadow-[0_0_8px_rgba(34,211,238,0.6)]'
+                          : 'bg-slate-800'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-1">

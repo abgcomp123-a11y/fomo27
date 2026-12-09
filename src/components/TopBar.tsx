@@ -12,7 +12,10 @@ import {
   UserPlus,
   LogIn,
   Shield,
+  Crown,
+  Star,
 } from 'lucide-react';
+import { formatDivisionWithStars } from '../utils/divisionRivals';
 
 interface TopBarProps {
   shards: number;
@@ -20,9 +23,14 @@ interface TopBarProps {
   gems: number;
   vouchers: number;
   rankUpPoints: number;
+  playstylePoints: number;
+  h2hStars: number;
+  vsaStars: number;
   teamOvr: number;
   currentUsername: string | null;
   isGuest: boolean;
+  isOwner: boolean;
+  onOpenOwnerStudio: () => void;
   onOpenAuth: (mode?: 'login' | 'register') => void;
   onSignOut: () => void;
 }
@@ -33,9 +41,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   gems,
   vouchers,
   rankUpPoints,
+  playstylePoints,
+  h2hStars,
+  vsaStars,
   teamOvr,
   currentUsername,
   isGuest,
+  isOwner,
+  onOpenOwnerStudio,
   onOpenAuth,
   onSignOut,
 }) => {
@@ -64,7 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="fixed top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 bg-[#070b14]/92 backdrop-blur-md border border-amber-500/30 px-2.5 sm:px-4 py-1.5 rounded-2xl shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-white w-[94vw] sm:w-auto max-w-[96vw]">
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-center gap-1.5 sm:gap-2.5">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-center gap-1.5 sm:gap-2">
         {/* Shards */}
         <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/75 border border-slate-800/80 whitespace-nowrap">
           <div className="w-4 h-4 sm:w-5 sm:h-5 bg-blue-500 rounded-sm shadow-[0_0_10px_rgba(59,130,246,0.6)] flex items-center justify-center shrink-0">
@@ -95,7 +108,18 @@ export const TopBar: React.FC<TopBarProps> = ({
             <ArrowUpCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white" />
           </div>
           <span className="text-xs sm:text-sm font-black font-mono text-purple-300 tabular-nums">
-            {rankUpPoints.toLocaleString()} <span className="hidden md:inline">Rank-Up</span>
+            {rankUpPoints.toLocaleString()} <span className="hidden lg:inline">Rank-Up</span>
+          </span>
+        </div>
+
+        {/* PlayStyle Points (PP) Glowing Badge */}
+        <div
+          title="PlayStyle Points (PP) — Unlock & upgrade PlayStyles in My Club"
+          className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-yellow-500/20 via-amber-500/15 to-cyan-500/15 border border-yellow-400/60 shadow-[0_0_14px_rgba(250,204,21,0.32)] whitespace-nowrap"
+        >
+          <span className="text-xs sm:text-sm leading-none" aria-hidden="true">⚡</span>
+          <span className="text-xs sm:text-sm font-black font-mono text-yellow-200 tabular-nums drop-shadow-[0_0_6px_rgba(250,204,21,0.65)]">
+            {playstylePoints.toLocaleString()} PP
           </span>
         </div>
 
@@ -107,7 +131,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="text-xs sm:text-sm font-black font-mono text-emerald-300 tabular-nums">{vouchers}</span>
         </div>
 
-        {/* Profile Pill + Account Menu Popover */}
+        {/* Profile Button + Account Menu Popover */}
         <div ref={menuContainerRef} className="relative">
           <button
             type="button"
@@ -138,7 +162,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
 
           {menuOpen && (
-            <div className="fixed left-1/2 -translate-x-1/2 top-24 sm:translate-x-0 sm:left-auto sm:absolute sm:right-0 sm:top-full sm:mt-2.5 w-[94vw] max-w-lg sm:w-72 max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1222] border border-amber-500/40 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.85)] p-4 whitespace-normal z-[80] text-left">
+            <div className="fixed left-1/2 -translate-x-1/2 top-24 sm:translate-x-0 sm:left-auto sm:absolute sm:right-0 sm:top-full sm:mt-2.5 w-[94vw] max-w-lg sm:w-76 max-h-[85dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1222] border border-amber-500/40 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.85)] p-4 whitespace-normal z-[80] text-left">
               {isLoggedInCloud ? (
                 <>
                   <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
@@ -156,15 +180,42 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </div>
                   </div>
 
-                  <div className="py-2.5 flex items-center justify-between text-xs">
-                    <span className="text-slate-400">Cloud Sync</span>
-                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
-                      <Cloud className="w-3.5 h-3.5 text-emerald-400" />
-                      Synced to Firebase
-                    </span>
+                  <div className="py-2.5 space-y-1.5 text-xs border-b border-slate-800">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" /> H2H Rank
+                      </span>
+                      <span className="font-bold text-amber-200 font-mono">{formatDivisionWithStars(h2hStars)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 text-cyan-400 fill-cyan-400" /> VSA Rank
+                      </span>
+                      <span className="font-bold text-cyan-200 font-mono">{formatDivisionWithStars(vsaStars)}</span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-slate-400">Cloud Sync</span>
+                      <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
+                        <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                        Synced to Firebase
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-800 flex flex-col gap-2">
+                  <div className="pt-2.5 flex flex-col gap-2">
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenOwnerStudio();
+                        }}
+                        className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-110 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md transition-all"
+                      >
+                        <Crown className="w-3.5 h-3.5" />
+                        Owner Studio (+500 PP)
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -206,7 +257,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </div>
                   </div>
 
-                  <p className="py-2.5 text-[11px] text-slate-300 leading-relaxed">
+                  <div className="py-2 space-y-1 text-[11px] border-b border-slate-800">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">H2H Rank</span>
+                      <span className="font-bold text-amber-200 font-mono">{formatDivisionWithStars(h2hStars)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">VSA Rank</span>
+                      <span className="font-bold text-cyan-200 font-mono">{formatDivisionWithStars(vsaStars)}</span>
+                    </div>
+                  </div>
+
+                  <p className="py-2 text-[11px] text-slate-300 leading-relaxed">
                     Your club is saved locally. Link a cloud account to upload your progress and unlock Online H2H.
                   </p>
 
@@ -243,4 +305,3 @@ export const TopBar: React.FC<TopBarProps> = ({
     </header>
   );
 };
-

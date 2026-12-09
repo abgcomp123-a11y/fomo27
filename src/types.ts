@@ -17,6 +17,24 @@ export type Position =
 
 export type Rarity = 'Icon' | 'TOTY' | 'Heroes' | 'UCL' | 'Base';
 
+export type PlayStyleId =
+  | 'trickster'
+  | 'power_shot'
+  | 'finesse_expert'
+  | 'accelerator'
+  | 'anticipate'
+  | 'bruiser'
+  | 'incisive_pass';
+
+export type PlayStyleTier = 'silver' | 'gold';
+export type PlayStyleLevel = 1 | 2;
+export type PlayStyleLevelsMap = Partial<Record<PlayStyleId, PlayStyleLevel>>;
+
+export interface PlayerPlayStyle {
+  id: PlayStyleId;
+  tier: PlayStyleTier;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -38,6 +56,7 @@ export interface Player {
   marketValue: number;
   image?: string;
   starSigningExclusive?: boolean;
+  playStyles?: PlayerPlayStyle[];
 }
 
 export interface StarSigningOffer {
@@ -54,6 +73,7 @@ export interface UserPlayerInstance {
   rank?: number;
   trainedOvr: number;
   tradeable: boolean;
+  playstyleLevels?: PlayStyleLevelsMap;
 }
 
 export interface InventoryItem {
@@ -61,12 +81,14 @@ export interface InventoryItem {
   playerId: string;
   level: number;
   rank?: number;
+  playstyleLevels?: PlayStyleLevelsMap;
 }
 
 export interface Squad {
   formation: string;
   positions: Record<string, string | null>; // position key -> userPlayerInstanceId
   bench?: (string | null)[]; // bench slot index -> userPlayerInstanceId
+  lineupPlaystyleLevels?: Record<string, PlayStyleLevelsMap>;
 }
 
 export type DraftPool = 'A' | 'B' | 'C';
@@ -113,6 +135,8 @@ export interface DivisionRank {
   fans: number;
   maxFans: number;
   badgeColor: string;
+  h2hStars?: number;
+  vsaStars?: number;
 }
 
 export type ScreenType = 'home' | 'draft' | 'myclub' | 'play' | 'market' | 'store' | 'quests' | 'signings';
@@ -127,6 +151,27 @@ export interface MatchPlayerSpec {
   passing: number;
   hx: number;
   hz: number;
+  playStyles?: PlayerPlayStyle[];
+  playstyleLevels?: PlayStyleLevelsMap;
+}
+
+export interface MatchRewardSummary {
+  mode: 'h2h' | 'vs_attack';
+  outcome: 'win' | 'draw' | 'loss';
+  starDelta: number;
+  bonusStreakStar: boolean;
+  newWinStreak: number;
+  oldStars: number;
+  newStars: number;
+  tierBeforeName: string;
+  tierAfterName: string;
+  tierAfterFormatted: string;
+  promotedTiersCount: number;
+  ppEarned: number;
+  newTotalPp: number;
+  coinsEarned: number;
+  shardsEarned: number;
+  rankUpEarned: number;
 }
 
 export interface GuestInputPayload {
@@ -281,17 +326,26 @@ export interface CloudUserProfile {
   gems: number;
   shards: number;
   rankUpPoints: number;
+  playstylePoints: number;
   vouchers: number;
   lastDailyRewardDate: string;
   inventory: InventoryItem[];
   startingXI: Squad['positions'];
   bench: (string | null)[];
+  lineupPlaystyleLevels?: Record<string, PlayStyleLevelsMap>;
   formation: string;
   selectedFormation?: string;
   quests: Quest[];
   divisionRank: DivisionRank;
+  h2hStars: number;
+  vsaStars: number;
+  highestH2hTierIndex: number;
+  highestVsaTierIndex: number;
+  h2hWinStreak: number;
+  vsaWinStreak: number;
   draftPity: DraftPityState;
   claimedSignings: string[];
+  isOwner?: boolean;
   updatedAt: number;
 }
 

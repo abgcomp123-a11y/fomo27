@@ -4,7 +4,25 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ScreenType, Player, Squad, DraftPityState, DraftPullResult, DraftPool, Quest, MarketListing, DivisionRank, StarSigningOffer, InventoryItem, OnlineMatchConfig, VsaOnlineConfig, CloudUserProfile } from './types';
+import {
+  ScreenType,
+  Player,
+  Squad,
+  DraftPityState,
+  DraftPullResult,
+  DraftPool,
+  Quest,
+  MarketListing,
+  DivisionRank,
+  StarSigningOffer,
+  InventoryItem,
+  OnlineMatchConfig,
+  VsaOnlineConfig,
+  CloudUserProfile,
+  PlayStyleId,
+  PlayStyleLevelsMap,
+  MatchRewardSummary,
+} from './types';
 import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
 import {
   BENCH_SLOT_COUNT,
@@ -12,6 +30,21 @@ import {
   getFormationDefinition,
   getFormationSlots,
 } from './data/formations';
+import {
+  getPlayerPlayStyles,
+  MAX_ACTIVE_PLAYSTYLES,
+  MAX_GOLD_PLAYSTYLES,
+  PLAYSTYLE_DEFINITIONS,
+  PLAYSTYLE_UNLOCK_LV1_COST,
+  PLAYSTYLE_UPGRADE_LV2_COST,
+  STARTER_PLAYSTYLE_POINTS,
+} from './data/playStyles';
+import {
+  computeStarMatchResult,
+  formatDivisionWithStars,
+  getDivisionFromStars,
+  migrateLegacyFansToStars,
+} from './utils/divisionRivals';
 import {
   computeSquadOvrBreakdown,
   getActiveSquadNormalizedNames,
@@ -28,6 +61,7 @@ import {
   db,
   fetchCloudProfile,
   fetchMatchRoom,
+  isClubOwner,
   loadActiveMatchFromStorage,
   loginCloudAccount,
   OnlineRoomRecord,
@@ -40,6 +74,7 @@ import { ref as dbRef, set as dbSet } from 'firebase/database';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
 import { AuthScreen } from './components/AuthScreen';
+import { OwnerStudioModal } from './components/OwnerStudioModal';
 import { HomeScreen, HomeRejoinBannerInfo } from './screens/HomeScreen';
 import { DraftScreen } from './screens/DraftScreen';
 import { MyClubScreen } from './screens/MyClubScreen';
@@ -93,6 +128,13 @@ export default function App() {
     if (saved === null) return 500;
     const parsed = parseInt(saved, 10);
     return Number.isFinite(parsed) ? parsed : 500;
+  });
+
+  const [playstylePoints, setPlaystylePoints] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_playstyle_points');
+    if (saved === null) return STARTER_PLAYSTYLE_POINTS;
+    const parsed = parseInt(saved, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : STARTER_PLAYSTYLE_POINTS;
   });
 
   const [lastDailyRewardDate, setLastDailyRewardDate] = useState<string>(() => {
@@ -330,19 +372,111 @@ export default function App() {
 
   const [divisionRank, setDivisionRank] = useState<DivisionRank>(() => {
     const saved = localStorage.getItem('fc_division');
-    return saved !== null ? JSON.parse(saved) : {
-      name: 'World Class III',
-      division: 'World Class',
-      fans: 450000,
-      maxFans: 500000,
-      badgeColor: 'amber'
+    if (saved !== null) {
+      try {
+        const parsed = JSON.parse(saved) as Partial<DivisionRank>;
+        const stars = migrateLegacyFansToStars(parsed.h2hStars, parsed.fans);
+        const tier = getDivisionFromStars(stars);
+        return {
+          name: tier.name,
+          division: tier.division,
+          fans: stars,
+          maxFans: tier.maxStars === Infinity ? Math.max(stars, 51) : tier.maxStars,
+          badgeColor: tier.badgeColor,
+          h2hStars: stars,
+          vsaStars: migrateLegacyFansToStars(parsed.vsaStars, parsed.fans),
+        };
+      } catch {
+        // fallback below
+      }
+    }
+    const baseTier = getDivisionFromStars(0);
+    return {
+      name: baseTier.name,
+      division: baseTier.division,
+      fans: 0,
+      maxFans: baseTier.maxStars,
+      badgeColor: baseTier.badgeColor,
+      h2hStars: 0,
+      vsaStars: 0,
     };
+  });
+
+  const [h2hStars, setH2hStars] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_h2h_stars');
+    if (saved !== null) {
+      const n = parseInt(saved, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    try {
+      const divRaw = localStorage.getItem('fc_division');
+      if (divRaw) {
+        const parsed = JSON.parse(divRaw) as Partial<DivisionRank>;
+        return migrateLegacyFansToStars(parsed.h2hStars, parsed.fans);
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
+
+  const [vsaStars, setVsaStars] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_vsa_stars');
+    if (saved !== null) {
+      const n = parseInt(saved, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    try {
+      const divRaw = localStorage.getItem('fc_division');
+      if (divRaw) {
+        const parsed = JSON.parse(divRaw) as Partial<DivisionRank>;
+        return migrateLegacyFansToStars(parsed.vsaStars, parsed.fans);
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
+
+  const [highestH2hTierIndex, setHighestH2hTierIndex] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_highest_h2h_tier');
+    if (saved !== null) {
+      const n = parseInt(saved, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return getDivisionFromStars(h2hStars).index;
+  });
+
+  const [highestVsaTierIndex, setHighestVsaTierIndex] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_highest_vsa_tier');
+    if (saved !== null) {
+      const n = parseInt(saved, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return getDivisionFromStars(vsaStars).index;
+  });
+
+  const [h2hWinStreak, setH2hWinStreak] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_h2h_streak');
+    const n = saved !== null ? parseInt(saved, 10) : 0;
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  });
+
+  const [vsaWinStreak, setVsaWinStreak] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_vsa_streak');
+    const n = saved !== null ? parseInt(saved, 10) : 0;
+    return Number.isFinite(n) && n >= 0 ? n : 0;
   });
 
   const [currentUsername, setCurrentUsername] = useState<string | null>(() => {
     const saved = localStorage.getItem('fc_active_user');
     return saved && saved.trim() ? saved.trim() : null;
   });
+  const [isOwnerFlag, setIsOwnerFlag] = useState<boolean>(() => {
+    const saved = localStorage.getItem('fc_active_user');
+    return isClubOwner(saved);
+  });
+  const [showOwnerStudio, setShowOwnerStudio] = useState<boolean>(false);
   const [isGuest, setIsGuest] = useState<boolean>(() => {
     const savedUser = localStorage.getItem('fc_active_user');
     if (savedUser && savedUser.trim()) return false;
@@ -360,6 +494,7 @@ export default function App() {
   const [activeMatchMode, setActiveMatchMode] = useState<'vs_attack' | 'h2h' | null>(null);
   const [activeOnlineConfig, setActiveOnlineConfig] = useState<OnlineMatchConfig | undefined>(undefined);
   const [activeVsaConfig, setActiveVsaConfig] = useState<VsaOnlineConfig | undefined>(undefined);
+  const [lastMatchRewardSummary, setLastMatchRewardSummary] = useState<MatchRewardSummary | null>(null);
   const [rejoinRoom, setRejoinRoom] = useState<OnlineRoomRecord | null>(null);
   const [rejoinRole, setRejoinRole] = useState<'host' | 'guest'>('host');
   const [rejoinBusy, setRejoinBusy] = useState(false);
@@ -372,6 +507,7 @@ export default function App() {
     localStorage.setItem('fc_gems', gems.toString());
     localStorage.setItem('fc_vouchers', vouchers.toString());
     localStorage.setItem('fc_rank_up_points', rankUpPoints.toString());
+    localStorage.setItem('fc_playstyle_points', playstylePoints.toString());
     localStorage.setItem('fc_daily_reward_date', lastDailyRewardDate);
     localStorage.setItem('fc_squad', JSON.stringify(squad));
     localStorage.setItem('fc_selected_formation', squad.formation || DEFAULT_FORMATION_ID);
@@ -380,10 +516,38 @@ export default function App() {
     localStorage.setItem('fc_quests', JSON.stringify(quests));
     localStorage.setItem('fc_market', JSON.stringify(marketListings));
     localStorage.setItem('fc_division', JSON.stringify(divisionRank));
-  }, [shards, claimedSignings, coins, gems, vouchers, rankUpPoints, lastDailyRewardDate, squad, userInventory, draftPity, quests, marketListings, divisionRank]);
+    localStorage.setItem('fc_h2h_stars', h2hStars.toString());
+    localStorage.setItem('fc_vsa_stars', vsaStars.toString());
+    localStorage.setItem('fc_highest_h2h_tier', highestH2hTierIndex.toString());
+    localStorage.setItem('fc_highest_vsa_tier', highestVsaTierIndex.toString());
+    localStorage.setItem('fc_h2h_streak', h2hWinStreak.toString());
+    localStorage.setItem('fc_vsa_streak', vsaWinStreak.toString());
+  }, [
+    shards,
+    claimedSignings,
+    coins,
+    gems,
+    vouchers,
+    rankUpPoints,
+    playstylePoints,
+    lastDailyRewardDate,
+    squad,
+    userInventory,
+    draftPity,
+    quests,
+    marketListings,
+    divisionRank,
+    h2hStars,
+    vsaStars,
+    highestH2hTierIndex,
+    highestVsaTierIndex,
+    h2hWinStreak,
+    vsaWinStreak,
+  ]);
 
   const teamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, PLAYERS_DATABASE);
   const teamOvr = teamOvrBreakdown.totalOvr;
+  const isOwner = !isGuest && isClubOwner(currentUsername, isOwnerFlag);
 
   const applyCloudProfile = (profile: CloudUserProfile) => {
     cloudHydratedRef.current = false;
@@ -395,6 +559,7 @@ export default function App() {
         formation: resolvedFormation,
         positions: profile.startingXI,
         bench: profile.bench,
+        lineupPlaystyleLevels: profile.lineupPlaystyleLevels,
       },
       profile.inventory,
       PLAYERS_DATABASE
@@ -405,13 +570,25 @@ export default function App() {
     setGems(profile.gems);
     setVouchers(profile.vouchers);
     setRankUpPoints(profile.rankUpPoints);
+    setPlaystylePoints(
+      typeof profile.playstylePoints === 'number' && Number.isFinite(profile.playstylePoints)
+        ? profile.playstylePoints
+        : STARTER_PLAYSTYLE_POINTS
+    );
     setLastDailyRewardDate(profile.lastDailyRewardDate);
     setUserInventory(profile.inventory);
     setSquad(cleanSquad);
     setDraftPity(profile.draftPity);
     setQuests(profile.quests);
     setDivisionRank(profile.divisionRank);
+    setH2hStars(profile.h2hStars ?? 0);
+    setVsaStars(profile.vsaStars ?? 0);
+    setHighestH2hTierIndex(profile.highestH2hTierIndex ?? getDivisionFromStars(profile.h2hStars ?? 0).index);
+    setHighestVsaTierIndex(profile.highestVsaTierIndex ?? getDivisionFromStars(profile.vsaStars ?? 0).index);
+    setH2hWinStreak(profile.h2hWinStreak ?? 0);
+    setVsaWinStreak(profile.vsaWinStreak ?? 0);
     setCurrentUsername(profile.username);
+    setIsOwnerFlag(Boolean(profile.isOwner || isClubOwner(profile.username)));
     setIsGuest(false);
     localStorage.removeItem('fc_is_guest');
     localStorage.setItem('fc_active_user', profile.username);
@@ -533,7 +710,7 @@ export default function App() {
     return () => unsub();
   }, [activeMatchMode, currentUsername, isGuest]);
 
-  // Auto-sync currencies, OVR, inventory, ranks, Starting XI, bench & quests to Firebase RTDB
+  // Auto-sync currencies, OVR, inventory, ranks, PlayStyle Points, Stars, Starting XI, bench & quests to Firebase RTDB
   useEffect(() => {
     if (isGuest || !currentUsername || !cloudHydratedRef.current) return;
     const timer = window.setTimeout(() => {
@@ -543,6 +720,7 @@ export default function App() {
         gems,
         shards,
         rankUpPoints,
+        playstylePoints,
         vouchers,
         lastDailyRewardDate,
         inventory: userInventory,
@@ -552,6 +730,12 @@ export default function App() {
         selectedFormation: squad.formation || DEFAULT_FORMATION_ID,
         quests,
         divisionRank,
+        h2hStars,
+        vsaStars,
+        highestH2hTierIndex,
+        highestVsaTierIndex,
+        h2hWinStreak,
+        vsaWinStreak,
         draftPity,
         claimedSignings,
       });
@@ -565,12 +749,19 @@ export default function App() {
     gems,
     shards,
     rankUpPoints,
+    playstylePoints,
     vouchers,
     lastDailyRewardDate,
     userInventory,
     squad,
     quests,
     divisionRank,
+    h2hStars,
+    vsaStars,
+    highestH2hTierIndex,
+    highestVsaTierIndex,
+    h2hWinStreak,
+    vsaWinStreak,
     draftPity,
     claimedSignings,
   ]);
@@ -593,12 +784,14 @@ export default function App() {
       bench: Array.from({ length: BENCH_SLOT_COUNT }, () => null),
     };
     const freshOvr = computeSquadOvrBreakdown(freshSquad, freshInv, PLAYERS_DATABASE).totalOvr;
+    const starterTier = getDivisionFromStars(0);
     return {
       ovr: freshOvr,
       coins: 500000,
       gems: 1500,
       shards: 5000,
       rankUpPoints: 500,
+      playstylePoints: STARTER_PLAYSTYLE_POINTS,
       vouchers: 12,
       lastDailyRewardDate: '',
       inventory: freshInv,
@@ -608,12 +801,20 @@ export default function App() {
       selectedFormation: freshSquad.formation,
       quests: INITIAL_QUESTS,
       divisionRank: {
-        name: 'World Class III',
-        division: 'World Class',
-        fans: 450000,
-        maxFans: 500000,
-        badgeColor: 'amber',
+        name: starterTier.name,
+        division: starterTier.division,
+        fans: 0,
+        maxFans: starterTier.maxStars,
+        badgeColor: starterTier.badgeColor,
+        h2hStars: 0,
+        vsaStars: 0,
       },
+      h2hStars: 0,
+      vsaStars: 0,
+      highestH2hTierIndex: 0,
+      highestVsaTierIndex: 0,
+      h2hWinStreak: 0,
+      vsaWinStreak: 0,
       draftPity: { poolACount: 0, poolBCount: 0, totalPulls: 0 },
       claimedSignings: [],
     };
@@ -637,6 +838,7 @@ export default function App() {
           gems,
           shards,
           rankUpPoints,
+          playstylePoints,
           vouchers,
           lastDailyRewardDate,
           inventory: userInventory,
@@ -645,6 +847,12 @@ export default function App() {
           formation: squad.formation || '4-3-3',
           quests,
           divisionRank,
+          h2hStars,
+          vsaStars,
+          highestH2hTierIndex,
+          highestVsaTierIndex,
+          h2hWinStreak,
+          vsaWinStreak,
           draftPity,
           claimedSignings,
         }
@@ -940,6 +1148,87 @@ export default function App() {
     return { success: true, newRank: nextRank, cost };
   };
 
+  const handleUpgradePlayStyle = (
+    instanceId: string,
+    playStyleId: PlayStyleId
+  ): { success: boolean; level?: 1 | 2; cost?: number; reason?: string } => {
+    const target = userInventory.find((item) => item.instanceId === instanceId);
+    if (!target) {
+      return { success: false, reason: 'Player not found in My Club.' };
+    }
+    const basePlayer = PLAYERS_DATABASE.find((p) => p.id === target.playerId);
+    if (!basePlayer) {
+      return { success: false, reason: 'Base player record unavailable.' };
+    }
+
+    const activeStyles = getPlayerPlayStyles(basePlayer, target.playstyleLevels);
+    const existing = activeStyles.find((ps) => ps.id === playStyleId);
+    const def = PLAYSTYLE_DEFINITIONS[playStyleId];
+
+    if (existing?.tier === 'gold') {
+      return { success: false, reason: `${def.plusName} is already Golden Lv.2+.` };
+    }
+
+    let nextLevel: 1 | 2;
+    let cost: number;
+
+    if (existing?.tier === 'silver') {
+      const goldCount = activeStyles.filter((ps) => ps.tier === 'gold').length;
+      if (goldCount >= MAX_GOLD_PLAYSTYLES) {
+        return {
+          success: false,
+          reason: `Maximum ${MAX_GOLD_PLAYSTYLES} Golden Lv.2+ PlayStyles reached for this card.`,
+        };
+      }
+      cost = PLAYSTYLE_UPGRADE_LV2_COST;
+      if (playstylePoints < cost) {
+        return {
+          success: false,
+          reason: `Need ${cost - playstylePoints} more PlayStyle Points (Cost: ${cost} PP).`,
+        };
+      }
+      nextLevel = 2;
+    } else {
+      if (activeStyles.length >= MAX_ACTIVE_PLAYSTYLES) {
+        return {
+          success: false,
+          reason: `Maximum ${MAX_ACTIVE_PLAYSTYLES} active PlayStyles reached for this card.`,
+        };
+      }
+      cost = PLAYSTYLE_UNLOCK_LV1_COST;
+      if (playstylePoints < cost) {
+        return {
+          success: false,
+          reason: `Need ${cost - playstylePoints} more PlayStyle Points (Cost: ${cost} PP).`,
+        };
+      }
+      nextLevel = 1;
+    }
+
+    const updatedLevels: PlayStyleLevelsMap = {
+      ...(target.playstyleLevels || {}),
+      [playStyleId]: nextLevel,
+    };
+
+    setPlaystylePoints((prev) => Math.max(0, prev - cost));
+    setUserInventory((prev) =>
+      prev.map((item) =>
+        item.instanceId === instanceId
+          ? { ...item, playstyleLevels: updatedLevels }
+          : item
+      )
+    );
+    setSquad((prev) => ({
+      ...prev,
+      lineupPlaystyleLevels: {
+        ...(prev.lineupPlaystyleLevels || {}),
+        [instanceId]: updatedLevels,
+      },
+    }));
+
+    return { success: true, level: nextLevel, cost };
+  };
+
   const todayDateStr = new Date().toISOString().slice(0, 10);
   const dailyRewardClaimedToday = lastDailyRewardDate === todayDateStr;
 
@@ -1091,25 +1380,6 @@ export default function App() {
     return { gained: totalGained, convertedCount: validIds.size };
   };
 
-  const handleRewardFans = (
-    fansGained: number,
-    coinsEarned: number,
-    shardsEarned: number = 250,
-    rankUpEarned: number = 0
-  ) => {
-    setCoins((prev) => prev + coinsEarned);
-    setShards((prev) => prev + shardsEarned);
-    if (rankUpEarned > 0) {
-      setRankUpPoints((prev) => prev + rankUpEarned);
-    }
-    setDivisionRank((prev) => ({
-      ...prev,
-      fans: Math.max(0, prev.fans + fansGained)
-    }));
-    setQuests((prev) =>
-      prev.map((q) => (q.id === 'q2' ? { ...q, progress: Math.min(q.target, q.progress + 1) } : q))
-    );
-  };
 
   const handleClaimQuest = (questId: string) => {
     const q = quests.find((item) => item.id === questId);
@@ -1143,9 +1413,16 @@ export default function App() {
           gems={gems}
           vouchers={vouchers}
           rankUpPoints={rankUpPoints}
+          playstylePoints={playstylePoints}
+          h2hStars={h2hStars}
+          vsaStars={vsaStars}
           teamOvr={teamOvr}
           currentUsername={currentUsername}
           isGuest={isGuest}
+          isOwner={isOwner}
+          onOpenOwnerStudio={() => {
+            if (isOwner) setShowOwnerStudio(true);
+          }}
           onOpenAuth={(mode) => openAuthModal(mode)}
           onSignOut={handleSignOut}
         />
@@ -1213,6 +1490,7 @@ export default function App() {
                     : latest.host || latest.homeUsername || 'Opponent',
               });
               setRejoinBusy(false);
+              setLastMatchRewardSummary(null);
               setActiveOnlineConfig(buildOnlineConfigFromRoom(latest, rejoinRole, currentUsername));
               setActiveMatchMode('h2h');
             }}
@@ -1247,6 +1525,7 @@ export default function App() {
             teamOvrBreakdown={teamOvrBreakdown}
             coins={coins}
             rankUpPoints={rankUpPoints}
+            playstylePoints={playstylePoints}
             playersDb={PLAYERS_DATABASE}
             userInventory={userInventory}
             onAssignSlot={handleAssignSquadSlot}
@@ -1254,12 +1533,17 @@ export default function App() {
             onSelectFormation={handleSelectFormation}
             onTrainPlayer={handleTrainPlayer}
             onRankUpPlayer={handleRankUpPlayer}
+            onUpgradePlayStyle={handleUpgradePlayStyle}
             onSellPlayer={handleSellPlayer}
           />
         )}
         {currentScreen === 'play' && (
           <PlayScreen
             divisionRank={divisionRank}
+            h2hStars={h2hStars}
+            vsaStars={vsaStars}
+            h2hWinStreak={h2hWinStreak}
+            vsaWinStreak={vsaWinStreak}
             teamOvr={teamOvr}
             teamOvrBreakdown={teamOvrBreakdown}
             squad={squad}
@@ -1275,6 +1559,7 @@ export default function App() {
                   opponentName: onlineConfig.opponentUsername,
                 });
               }
+              setLastMatchRewardSummary(null);
               setActiveOnlineConfig(onlineConfig);
               setActiveVsaConfig(onlineVsaConfig);
               setActiveMatchMode(mode);
@@ -1334,6 +1619,22 @@ export default function App() {
         />
       )}
 
+      {/* Owner Studio Modal (Owner Only) */}
+      {showOwnerStudio && isOwner && currentUsername && (
+        <OwnerStudioModal
+          username={currentUsername}
+          playstylePoints={playstylePoints}
+          rankUpPoints={rankUpPoints}
+          coins={coins}
+          gems={gems}
+          onGrantPp={(amount) => setPlaystylePoints((prev) => prev + amount)}
+          onGrantRankUp={(amount) => setRankUpPoints((prev) => prev + amount)}
+          onGrantCoins={(amount) => setCoins((prev) => prev + amount)}
+          onGrantGems={(amount) => setGems((prev) => prev + amount)}
+          onClose={() => setShowOwnerStudio(false)}
+        />
+      )}
+
       {/* Bottom Navigation Dock - hidden during active 3D match */}
       {!activeMatchMode && (
         <BottomNav currentScreen={currentScreen} onNavigate={setCurrentScreen} />
@@ -1363,24 +1664,94 @@ export default function App() {
           teamOvr={teamOvr}
           onlineConfig={activeOnlineConfig}
           onlineVsaConfig={activeVsaConfig}
-          onFinishMatch={(_userScore, _oppScore, won) => {
+          rewardSummary={lastMatchRewardSummary}
+          onFinishMatch={(userScore, oppScore, won) => {
             if (activeOnlineConfig) {
               clearActiveMatchFromStorage();
               setRejoinRoom(null);
             }
-            const fans = won ? 15000 : -3000;
-            const coinsEarned = won ? 50000 : 15000;
-            const shardsEarned = won ? 500 : 150;
-            const rankUpEarned = won ? 100 : 25;
-            if (won) {
+            const mode = activeMatchMode || 'h2h';
+            const isWin = won || userScore > oppScore;
+            const isDraw = !isWin && userScore === oppScore;
+
+            const currentStars = mode === 'vs_attack' ? vsaStars : h2hStars;
+            const currentHighest = mode === 'vs_attack' ? highestVsaTierIndex : highestH2hTierIndex;
+            const currentStreak = mode === 'vs_attack' ? vsaWinStreak : h2hWinStreak;
+
+            const starResult = computeStarMatchResult({
+              currentStars,
+              highestTierIndex: currentHighest,
+              currentWinStreak: currentStreak,
+              userScore,
+              oppScore,
+            });
+
+            const coinsEarned = isWin ? 50000 : isDraw ? 25000 : 15000;
+            const shardsEarned = isWin ? 500 : isDraw ? 250 : 150;
+            const rankUpEarned = isWin ? 100 : isDraw ? 50 : 25;
+            if (isWin) {
               setVouchers((prev) => prev + 2);
             }
-            handleRewardFans(fans, coinsEarned, shardsEarned, rankUpEarned);
+
+            const newTotalPp = playstylePoints + starResult.ppEarned;
+            if (starResult.ppEarned > 0) {
+              setPlaystylePoints(newTotalPp);
+            }
+
+            if (mode === 'vs_attack') {
+              setVsaStars(starResult.newStars);
+              setHighestVsaTierIndex(starResult.nextHighestTierIndex);
+              setVsaWinStreak(starResult.newWinStreak);
+            } else {
+              setH2hStars(starResult.newStars);
+              setHighestH2hTierIndex(starResult.nextHighestTierIndex);
+              setH2hWinStreak(starResult.newWinStreak);
+            }
+
+            const nextH2hStars = mode === 'h2h' ? starResult.newStars : h2hStars;
+            const nextVsaStars = mode === 'vs_attack' ? starResult.newStars : vsaStars;
+            const bestTier = getDivisionFromStars(Math.max(nextH2hStars, nextVsaStars));
+
+            setCoins((prev) => prev + coinsEarned);
+            setShards((prev) => prev + shardsEarned);
+            setRankUpPoints((prev) => prev + rankUpEarned);
+            setDivisionRank({
+              name: bestTier.name,
+              division: bestTier.division,
+              fans: Math.max(nextH2hStars, nextVsaStars),
+              maxFans: bestTier.maxStars === Infinity ? Math.max(nextH2hStars, nextVsaStars) : bestTier.maxStars,
+              badgeColor: bestTier.badgeColor,
+              h2hStars: nextH2hStars,
+              vsaStars: nextVsaStars,
+            });
+            setQuests((prev) =>
+              prev.map((q) => (q.id === 'q2' ? { ...q, progress: Math.min(q.target, q.progress + 1) } : q))
+            );
+
+            setLastMatchRewardSummary({
+              mode,
+              outcome: starResult.outcome,
+              starDelta: starResult.starDelta,
+              bonusStreakStar: starResult.bonusStreakStar,
+              newWinStreak: starResult.newWinStreak,
+              oldStars: starResult.oldStars,
+              newStars: starResult.newStars,
+              tierBeforeName: starResult.tierBefore.name,
+              tierAfterName: starResult.tierAfter.name,
+              tierAfterFormatted: formatDivisionWithStars(starResult.newStars),
+              promotedTiersCount: starResult.promotedTiersCount,
+              ppEarned: starResult.ppEarned,
+              newTotalPp,
+              coinsEarned,
+              shardsEarned,
+              rankUpEarned,
+            });
           }}
           onExit={() => {
             setActiveMatchMode(null);
             setActiveOnlineConfig(undefined);
             setActiveVsaConfig(undefined);
+            setLastMatchRewardSummary(null);
           }}
         />
       )}

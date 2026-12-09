@@ -1,4 +1,5 @@
 import { MatchPlayerSpec, Position } from '../types';
+import { getPlayerPlayStyles } from './playStyles';
 
 export type PositionCategory = 'GK' | 'DEF' | 'MID' | 'FWD';
 export type FormationDefenseGroup = '4-Defender' | '3-Defender' | '5-Defender';
@@ -549,6 +550,19 @@ export function buildAiOpponentLineup(formationId?: string | null): MatchPlayerS
       passing: star.passing,
       hx: -s.hx,
       hz: -s.hz,
+      playStyles: getPlayerPlayStyles({
+        name: star.name,
+        position: s.naturalPos,
+        ovr: star.ovr,
+        rarity: star.ovr >= 123 ? 'Icon' : 'TOTY',
+        pace: star.pace,
+        shooting: star.shooting,
+        passing: star.passing,
+        dribbling: star.ovr - 26,
+        defending: s.simRole === 'DEF' ? 95 : 55,
+        physical: 88,
+        skillMoves: s.simRole === 'FWD' || s.naturalPos === 'CAM' ? 5 : 4,
+      }),
     };
   });
 }

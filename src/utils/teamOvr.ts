@@ -5,6 +5,7 @@ import {
   getFormationSlots,
   getPositionCategory,
 } from '../data/formations';
+import { getPlayerPlayStyles } from '../data/playStyles';
 
 export const RANK_UP_COSTS = [100, 200, 400, 800, 1500] as const;
 export const MAX_PLAYER_RANK = 5;
@@ -273,6 +274,7 @@ export function resolveSquadLineup(
         const p = playersDb.find((item) => item.id === inv.playerId);
         if (p) {
           const ranked = getRankedPlayer(p, inv.rank ?? 0, inv.level);
+          const customLevels = inv.playstyleLevels ?? squad.lineupPlaystyleLevels?.[instId];
           return {
             role: slot.simRole,
             slotLabel: slot.label,
@@ -283,6 +285,8 @@ export function resolveSquadLineup(
             passing: ranked.passing,
             hx: slot.hx,
             hz: slot.hz,
+            playStyles: getPlayerPlayStyles(p, customLevels),
+            playstyleLevels: customLevels,
           };
         }
       }
@@ -298,6 +302,7 @@ export function resolveSquadLineup(
       passing: fb.passing,
       hx: slot.hx,
       hz: slot.hz,
+      playStyles: getPlayerPlayStyles(fb),
     };
   });
 }

@@ -2,6 +2,7 @@ import React from 'react';
 import { Player, Rarity } from '../types';
 import { Shield } from 'lucide-react';
 import { getRankTierInfo, getRankedPlayer } from '../utils/teamOvr';
+import { getPlayerPlayStyles, PLAYSTYLE_DEFINITIONS } from '../data/playStyles';
 
 interface RankGemBadgeProps {
   rank?: number;
@@ -35,6 +36,7 @@ interface PlayerCardProps {
   player: Player;
   rank?: number;
   level?: number;
+  playstyleLevels?: import('../types').PlayStyleLevelsMap;
   onClick?: () => void;
   isSelected?: boolean;
   size?: 'sm' | 'md' | 'lg';
@@ -46,6 +48,7 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   player,
   rank = 0,
   level = 1,
+  playstyleLevels,
   onClick,
   isSelected = false,
   size = 'md',
@@ -55,6 +58,7 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   const safeRank = Math.max(0, Math.min(5, Math.floor(rank || 0)));
   const effectivePlayer = getRankedPlayer(player, safeRank, level);
   const rankInfo = getRankTierInfo(safeRank);
+  const playStyles = getPlayerPlayStyles(player, playstyleLevels);
 
   const getRarityStyles = (rarity: Rarity) => {
     switch (rarity) {
@@ -173,6 +177,42 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
           <span className="text-slate-500 font-bold">PHY</span> {effectivePlayer.physical}
         </div>
       </div>
+
+      {/* Silver / Golden Diamond PlayStyle+ Badges */}
+      {playStyles.length > 0 && (
+        <div className="w-full flex flex-wrap items-center justify-center gap-1 mt-1.5">
+          {playStyles.map((ps) => {
+            const def = PLAYSTYLE_DEFINITIONS[ps.id];
+            const isGold = ps.tier === 'gold';
+            return (
+              <div
+                key={ps.id}
+                title={`${isGold ? def.plusName : def.name}: ${isGold ? def.goldSummary : def.silverSummary}`}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[8px] font-black tracking-tight leading-none ${
+                  isGold
+                    ? 'bg-gradient-to-b from-amber-300/30 via-amber-500/25 to-yellow-600/35 border-amber-300 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
+                    : 'bg-slate-800/90 border-slate-400/50 text-slate-200'
+                }`}
+              >
+                {isGold ? (
+                  <span
+                    aria-hidden="true"
+                    className="w-2.5 h-2.5 inline-flex items-center justify-center rotate-45 rounded-[2px] bg-gradient-to-br from-yellow-200 via-amber-400 to-yellow-600 border border-yellow-100 shadow-[0_0_6px_rgba(251,191,36,0.85)] shrink-0"
+                  >
+                    <span className="-rotate-45 text-[6px] text-slate-950 font-black leading-none">+</span>
+                  </span>
+                ) : (
+                  <span aria-hidden="true">{def.badgeIcon}</span>
+                )}
+                <span>
+                  {def.shortLabel}
+                  {isGold ? '+' : ''}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Optional action button */}
       {actionLabel && onAction && (

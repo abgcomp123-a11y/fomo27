@@ -22,6 +22,8 @@ import {
   NetMatchState,
   NetPlayerState,
   OnlineVsaRoomRecord,
+  PlayStyleId,
+  PlayStyleLevelsMap,
   Quest,
   Squad,
 } from '../types';
@@ -31,7 +33,66 @@ import {
   getFormationDefinition,
   getFormationSlots,
 } from '../data/formations';
+import { ALL_PLAYSTYLE_IDS, STARTER_PLAYSTYLE_POINTS } from '../data/playStyles';
+import { getDivisionFromStars, migrateLegacyFansToStars } from '../utils/divisionRivals';
 import { INITIAL_QUESTS } from '../data/players';
+
+const OWNER_USERNAMES = new Set(['owner', 'admin', 'abgcomp', 'abgcomp123', 'fomo27', 'creator']);
+
+export function isClubOwner(username: string | null | undefined, isOwnerFlag?: boolean): boolean {
+  if (isOwnerFlag) return true;
+  if (!username) return false;
+  return OWNER_USERNAMES.has(username.trim().toLowerCase());
+}
+
+function normalizePlayStyleLevels(raw: unknown): PlayStyleLevelsMap | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: PlayStyleLevelsMap = {};
+  let hasAny = false;
+  ALL_PLAYSTYLE_IDS.forEach((id: PlayStyleId) => {
+    const val = src[id];
+    if (val === 1 || val === 2) {
+      out[id] = val;
+      hasAny = true;
+    }
+  });
+  return hasAny ? out : undefined;
+}
+
+function serializeInventoryForCloud(inventory: InventoryItem[]): InventoryItem[] {
+  return inventory.map((item) => {
+    const clean: InventoryItem = {
+      instanceId: String(item.instanceId),
+      playerId: String(item.playerId),
+      level: typeof item.level === 'number' ? item.level : 1,
+      rank: typeof item.rank === 'number' ? Math.max(0, Math.min(5, item.rank)) : 0,
+    };
+    const levels = normalizePlayStyleLevels(item.playstyleLevels);
+    if (levels) {
+      clean.playstyleLevels = levels;
+    }
+    return clean;
+  });
+}
+
+function buildLineupPlaystyleMap(
+  startingXI: Squad['positions'],
+  inventory: InventoryItem[]
+): Record<string, PlayStyleLevelsMap> {
+  const out: Record<string, PlayStyleLevelsMap> = {};
+  const invMap = new Map<string, InventoryItem>();
+  inventory.forEach((item) => invMap.set(item.instanceId, item));
+  Object.values(startingXI || {}).forEach((instId) => {
+    if (!instId) return;
+    const inv = invMap.get(instId);
+    const levels = inv ? normalizePlayStyleLevels(inv.playstyleLevels) : undefined;
+    if (levels) {
+      out[instId] = levels;
+    }
+  });
+  return out;
+}
 
 const firebaseConfig = {
   apiKey: "AIzaSyC1xFWqMrFDqYXFzSKxMDskB_IdztT7nDs",
@@ -197,12 +258,19 @@ function normalizePositions(raw: unknown, formation: string): Squad['positions']
 }
 
 function normalizeCloudRecord(username: string, raw: Record<string, unknown>): CloudUserProfile {
-  const inv = toArray<InventoryItem>(raw.inventory).map((item) => ({
-    instanceId: String(item.instanceId),
-    playerId: String(item.playerId),
-    level: typeof item.level === 'number' ? item.level : 1,
-    rank: typeof item.rank === 'number' ? Math.max(0, Math.min(5, item.rank)) : 0,
-  }));
+  const inv = toArray<InventoryItem>(raw.inventory).map((item) => {
+    const levels = normalizePlayStyleLevels((item as unknown as Record<string, unknown>).playstyleLevels);
+    const normalized: InventoryItem = {
+      instanceId: String(item.instanceId),
+      playerId: String(item.playerId),
+      level: typeof item.level === 'number' ? item.level : 1,
+      rank: typeof item.rank === 'number' ? Math.max(0, Math.min(5, item.rank)) : 0,
+    };
+    if (levels) {
+      normalized.playstyleLevels = levels;
+    }
+    return normalized;
+  });
 
   const rawQuests = toArray<Quest>(raw.quests);
   const quests: Quest[] =
@@ -218,12 +286,34 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
       : INITIAL_QUESTS;
 
   const rawDiv = (raw.divisionRank || {}) as Partial<DivisionRank>;
+  const legacyFans = typeof rawDiv.fans === 'number' ? rawDiv.fans : 0;
+  const h2hStars = migrateLegacyFansToStars(
+    typeof raw.h2hStars === 'number' ? raw.h2hStars : rawDiv.h2hStars,
+    legacyFans
+  );
+  const vsaStars = migrateLegacyFansToStars(
+    typeof raw.vsaStars === 'number' ? raw.vsaStars : rawDiv.vsaStars,
+    legacyFans
+  );
+  const h2hTier = getDivisionFromStars(h2hStars);
+  const vsaTier = getDivisionFromStars(vsaStars);
+  const highestH2hTierIndex =
+    typeof raw.highestH2hTierIndex === 'number'
+      ? Math.max(h2hTier.index, Math.floor(raw.highestH2hTierIndex))
+      : h2hTier.index;
+  const highestVsaTierIndex =
+    typeof raw.highestVsaTierIndex === 'number'
+      ? Math.max(vsaTier.index, Math.floor(raw.highestVsaTierIndex))
+      : vsaTier.index;
+
   const divisionRank: DivisionRank = {
-    name: rawDiv.name || 'World Class III',
-    division: rawDiv.division || 'World Class',
-    fans: typeof rawDiv.fans === 'number' ? rawDiv.fans : 450000,
-    maxFans: typeof rawDiv.maxFans === 'number' ? rawDiv.maxFans : 500000,
-    badgeColor: rawDiv.badgeColor || 'amber',
+    name: h2hTier.name,
+    division: h2hTier.division,
+    fans: h2hStars,
+    maxFans: Math.max(1, h2hTier.maxStars === Infinity ? h2hStars : h2hTier.maxStars),
+    badgeColor: h2hTier.badgeColor,
+    h2hStars,
+    vsaStars,
   };
 
   const rawPity = (raw.draftPity || {}) as Partial<DraftPityState>;
@@ -241,6 +331,24 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
         : DEFAULT_FORMATION_ID
   ).id;
 
+  const normalizedXI = normalizePositions(raw.startingXI, resolvedFormation);
+  const rawLineupLevels =
+    raw.lineupPlaystyleLevels && typeof raw.lineupPlaystyleLevels === 'object'
+      ? (raw.lineupPlaystyleLevels as Record<string, unknown>)
+      : null;
+  const lineupPlaystyleLevels: Record<string, PlayStyleLevelsMap> = buildLineupPlaystyleMap(
+    normalizedXI,
+    inv
+  );
+  if (rawLineupLevels) {
+    Object.entries(rawLineupLevels).forEach(([instId, lv]) => {
+      const clean = normalizePlayStyleLevels(lv);
+      if (clean && !lineupPlaystyleLevels[instId]) {
+        lineupPlaystyleLevels[instId] = clean;
+      }
+    });
+  }
+
   return {
     username,
     passwordHash: String(raw.password || raw.passwordHash || ''),
@@ -249,17 +357,29 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
     gems: typeof raw.gems === 'number' ? raw.gems : 1500,
     shards: typeof raw.shards === 'number' ? raw.shards : 5000,
     rankUpPoints: typeof raw.rankUpPoints === 'number' ? raw.rankUpPoints : 500,
+    playstylePoints:
+      typeof raw.playstylePoints === 'number' && Number.isFinite(raw.playstylePoints)
+        ? Math.max(0, Math.floor(raw.playstylePoints))
+        : STARTER_PLAYSTYLE_POINTS,
     vouchers: typeof raw.vouchers === 'number' ? raw.vouchers : 12,
     lastDailyRewardDate: typeof raw.lastDailyRewardDate === 'string' ? raw.lastDailyRewardDate : '',
     inventory: inv,
-    startingXI: normalizePositions(raw.startingXI, resolvedFormation),
+    startingXI: normalizedXI,
     bench: normalizeBench(raw.bench),
+    lineupPlaystyleLevels,
     formation: resolvedFormation,
     selectedFormation: resolvedFormation,
     quests,
     divisionRank,
+    h2hStars,
+    vsaStars,
+    highestH2hTierIndex,
+    highestVsaTierIndex,
+    h2hWinStreak: typeof raw.h2hWinStreak === 'number' ? Math.max(0, Math.floor(raw.h2hWinStreak)) : 0,
+    vsaWinStreak: typeof raw.vsaWinStreak === 'number' ? Math.max(0, Math.floor(raw.vsaWinStreak)) : 0,
     draftPity,
     claimedSignings: toArray<string>(raw.claimedSignings),
+    isOwner: raw.isOwner === true || raw.role === 'owner' || isClubOwner(username),
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
   };
 }
@@ -287,6 +407,8 @@ export async function createCloudAccount(
     const resolvedFormation = getFormationDefinition(
       seed.selectedFormation || seed.formation || DEFAULT_FORMATION_ID
     ).id;
+    const cleanInv = serializeInventoryForCloud(seed.inventory);
+    const lineupPlaystyleLevels = buildLineupPlaystyleMap(seed.startingXI, cleanInv);
     const record = {
       username: check.clean,
       password: digest,
@@ -295,17 +417,26 @@ export async function createCloudAccount(
       gems: seed.gems,
       shards: seed.shards,
       rankUpPoints: seed.rankUpPoints,
+      playstylePoints: seed.playstylePoints ?? STARTER_PLAYSTYLE_POINTS,
       vouchers: seed.vouchers,
       lastDailyRewardDate: seed.lastDailyRewardDate || '',
-      inventory: seed.inventory,
+      inventory: cleanInv,
       startingXI: seed.startingXI,
       bench: serializeBench(seed.bench),
+      lineupPlaystyleLevels,
       formation: resolvedFormation,
       selectedFormation: resolvedFormation,
       quests: seed.quests,
       divisionRank: seed.divisionRank,
+      h2hStars: seed.h2hStars ?? 0,
+      vsaStars: seed.vsaStars ?? 0,
+      highestH2hTierIndex: seed.highestH2hTierIndex ?? 0,
+      highestVsaTierIndex: seed.highestVsaTierIndex ?? 0,
+      h2hWinStreak: seed.h2hWinStreak ?? 0,
+      vsaWinStreak: seed.vsaWinStreak ?? 0,
       draftPity: seed.draftPity,
       claimedSignings: seed.claimedSignings,
+      isOwner: isClubOwner(check.clean, seed.isOwner),
       updatedAt: now,
     };
 
@@ -314,8 +445,11 @@ export async function createCloudAccount(
       ok: true,
       profile: {
         ...seed,
+        inventory: cleanInv,
+        lineupPlaystyleLevels,
         username: check.clean,
         passwordHash: digest,
+        isOwner: isClubOwner(check.clean, seed.isOwner),
         updatedAt: now,
       },
     };
@@ -380,21 +514,31 @@ export async function syncUserProfileToCloud(
     data.selectedFormation || data.formation || DEFAULT_FORMATION_ID
   ).id;
   try {
+    const cleanInv = serializeInventoryForCloud(data.inventory);
+    const lineupPlaystyleLevels = buildLineupPlaystyleMap(data.startingXI, cleanInv);
     await update(ref(db, `users/${check.clean}`), {
       ovr: data.ovr,
       coins: data.coins,
       gems: data.gems,
       shards: data.shards,
       rankUpPoints: data.rankUpPoints,
+      playstylePoints: data.playstylePoints,
       vouchers: data.vouchers,
       lastDailyRewardDate: data.lastDailyRewardDate || '',
-      inventory: data.inventory,
+      inventory: cleanInv,
       startingXI: data.startingXI,
       bench: serializeBench(data.bench),
+      lineupPlaystyleLevels,
       formation: resolvedFormation,
       selectedFormation: resolvedFormation,
       quests: data.quests,
       divisionRank: data.divisionRank,
+      h2hStars: data.h2hStars,
+      vsaStars: data.vsaStars,
+      highestH2hTierIndex: data.highestH2hTierIndex,
+      highestVsaTierIndex: data.highestVsaTierIndex,
+      h2hWinStreak: data.h2hWinStreak,
+      vsaWinStreak: data.vsaWinStreak,
       draftPity: data.draftPity,
       claimedSignings: data.claimedSignings,
       updatedAt: Date.now(),

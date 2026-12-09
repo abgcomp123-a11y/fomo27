@@ -7,9 +7,12 @@ import {
   InventoryItem,
   OnlineMatchConfig,
   MatchPlayerSpec,
+  MatchRewardSummary,
   VsaOnlineConfig,
+  PlayerPlayStyle,
   getVsaChanceOdds,
 } from '../types';
+import { getPlayStyleTier, getPlayerPlayStyles } from '../data/playStyles';
 import { PLAYERS_DATABASE } from '../data/players';
 import { ALL_FORMATIONS, BENCH_SLOT_COUNT, buildAiOpponentLineup, getPositionCategory } from '../data/formations';
 import { getRankedPlayer, resolveSquadLineup } from '../utils/teamOvr';
@@ -45,7 +48,20 @@ import {
   updatePlayerRigNameTag,
   PlayerRig,
 } from '../three/playerModel';
-import { createAimChevronArrow, createTargetTeammateRing, AimMode } from '../three/aimIndicators';
+import {
+  createAimChevronArrow,
+  createTargetTeammateRing,
+  createPressRing,
+  createRunArrow,
+  AimMode,
+} from '../three/aimIndicators';
+import {
+  createTricksterFlairBurst,
+  createBruiserShockwave,
+  createSpeedLinesEffect,
+  createPlayStyleCalloutPool,
+  PlayStyleCalloutKey,
+} from '../three/playStyleFx';
 import { Trophy, Pause, Play as PlayIcon, Flag, Sparkles, Zap, ArrowRightLeft, WifiOff, Loader2 } from 'lucide-react';
 
 interface MatchEngineProps {
@@ -56,6 +72,7 @@ interface MatchEngineProps {
   teamOvr: number;
   onlineConfig?: OnlineMatchConfig;
   onlineVsaConfig?: VsaOnlineConfig;
+  rewardSummary?: MatchRewardSummary | null;
   onFinishMatch: (userScore: number, oppScore: number, won: boolean) => void;
   onExit: () => void;
 }
@@ -88,6 +105,9 @@ interface SimPlayer {
   diveTargetZ: number;
   diveHeight: number;
   gkHoldTimer: number;
+  gkReactTimer: number;
+  gkPendingDive: boolean;
+  gkTrackedShotId: number;
   switchMomentumTimer: number;
   pickupCooldown: number;
   skillMoveType: 'none' | 'rainbow' | 'elastico' | 'roulette';
@@ -97,6 +117,14 @@ interface SimPlayer {
   skillDirX: number;
   skillDirZ: number;
   skillSide: number;
+  standTackleCooldown: number;
+  aiPassCooldown: number;
+  aiRunSign: number;
+  playStyles?: PlayerPlayStyle[];
+  ankleBrokenTimer: number;
+  rapidBurstTimer: number;
+  rapidWasSprinting: boolean;
+  bruiserCd: number;
 }
 
 interface HalftimePitchSlot {
@@ -111,6 +139,7 @@ interface HalftimePitchSlot {
   passing: number;
   stamina: number;
   subbedIn: boolean;
+  playStyles?: PlayerPlayStyle[];
 }
 
 interface HalftimeBenchSlot {
@@ -124,6 +153,7 @@ interface HalftimeBenchSlot {
   passing: number;
   stamina: number;
   subbedOff?: boolean;
+  playStyles?: PlayerPlayStyle[];
 }
 
 // Lazy-initialized Web Audio referee whistle helper
@@ -192,6 +222,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   teamOvr,
   onlineConfig,
   onlineVsaConfig,
+  rewardSummary,
   onFinishMatch,
   onExit,
 }) => {
@@ -282,6 +313,12 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   const secondHalfKickoffRef = useRef<((aiSubNames: string[]) => void) | null>(null);
   const pushImmediateHostSyncRef = useRef<(() => void) | null>(null);
   const prevOppConnectedRef = useRef<boolean | null>(null);
+  const skillCooldownMaxRef = useRef(1.5);
+  const playStyleFxRef = useRef<{
+    triggerTrickster?: (x: number, z: number, isGold?: boolean) => void;
+    triggerBruiser?: (x: number, z: number, isGold?: boolean) => void;
+    triggerCallout?: (key: PlayStyleCalloutKey, x: number, z: number) => void;
+  }>({});
 
   // Online sync refs
   const guestInputRef = useRef<GuestInputPayload>({
@@ -372,10 +409,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       vy: 0,
       vz: 0,
       curveZ: 0,
+      dipAccel: 0,
+      trailMode: 'fire' as 'fire' | 'cyan',
       owner: null as SimPlayer | null,
       lastTouchIsUser: true,
       lastTouchName: 'Striker',
       pickupCooldown: 0,
+      shotId: 0,
+      shotModifier: 'normal' as 'normal' | 'finesse' | 'power' | 'chip',
+      shotIsVolley: false,
+      shotOriginX: 0,
+      shotHasFinesseExpert: false,
+      shotHasPowerShot: false,
     },
     userTeam: [] as SimPlayer[],
     oppTeam: [] as SimPlayer[],
@@ -417,6 +462,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     pressHeld: false,
     lastSprintTap: 0,
     skillCooldown: 0,
+    skillCooldownMax: 1.5,
     rainbowProtectTimer: 0,
     powerTrailTimer: 0,
     skillGesture: {
@@ -587,10 +633,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       // 70-degree cone filter (cos 70° ≈ 0.34)
       if (dirDot < 0.34) return;
 
-      // Prioritize alignment first, distance match to button hold duration second
+      // Prioritize alignment first, distance match to button hold duration second, plus runner lead bonus for Incisive Pass
       const alignmentScore = dirDot * 14.0;
       const distScore = -Math.abs(dist - idealDist) * 0.08;
-      const sc = alignmentScore + distScore;
+      const hasIncisive = isThrough && getPlayStyleTier(passer.playStyles, 'incisive_pass') !== 'none';
+      const runnerBonus =
+        hasIncisive &&
+        mate.x > passer.x + 2 &&
+        (mate.role === 'FWD' || mate.positionLabel === 'CAM')
+          ? 4.2
+          : 0;
+      const sc = alignmentScore + distScore + runnerBonus;
       if (sc > bestScore) {
         bestScore = sc;
         best = mate;
@@ -619,6 +672,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         passing: ranked.passing,
         stamina: 100,
         subbedOff: false,
+        playStyles: getPlayerPlayStyles(p, inv.playstyleLevels ?? squad.lineupPlaystyleLevels?.[inv.instanceId]),
       };
     };
 
@@ -737,13 +791,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     const trailMeshes: THREE.Mesh[] = [];
     const trailMats: THREE.MeshBasicMaterial[] = [];
+    const fireTrailColors: THREE.Color[] = [];
+    const cyanTrailColors: THREE.Color[] = [];
     const trailHistory: Array<{ x: number; y: number; z: number }> = [];
     const tmpColor = new THREE.Color();
     for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
       const t = i / (POWER_TRAIL_COUNT - 1);
       tmpColor.setHex(0xfef9c3).lerp(new THREE.Color(t < 0.45 ? 0xf59e0b : 0xef4444), t);
+      fireTrailColors.push(tmpColor.clone());
+      tmpColor.setHex(0xcffafe).lerp(new THREE.Color(t < 0.45 ? 0x06b6d4 : 0x3b82f6), t);
+      cyanTrailColors.push(tmpColor.clone());
       const mat = new THREE.MeshBasicMaterial({
-        color: tmpColor.clone(),
+        color: fireTrailColors[i].clone(),
         transparent: true,
         opacity: 0,
         blending: THREE.AdditiveBlending,
@@ -755,6 +814,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       trailMats.push(mat);
       trailHistory.push({ x: 0, y: 0.45, z: 0 });
     }
+    let activeTrailMode: 'fire' | 'cyan' = 'fire';
     let lastTrailTimer = 0;
 
     const aimArrow = createAimChevronArrow();
@@ -762,6 +822,47 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     const targetRing = createTargetTeammateRing();
     scene.add(targetRing.group);
+
+    const pressRing = createPressRing();
+    scene.add(pressRing.group);
+
+    const runArrowA = createRunArrow();
+    const runArrowB = createRunArrow();
+    scene.add(runArrowA.group);
+    scene.add(runArrowB.group);
+
+    const tricksterBurst = createTricksterFlairBurst();
+    const bruiserWave = createBruiserShockwave();
+    const speedLines = createSpeedLinesEffect();
+    const calloutPool = createPlayStyleCalloutPool();
+    scene.add(tricksterBurst.group);
+    scene.add(bruiserWave.group);
+    scene.add(speedLines.group);
+    scene.add(calloutPool.group);
+
+    playStyleFxRef.current = {
+      triggerTrickster: (x, z, isGold) => tricksterBurst.trigger(x, z, isGold),
+      triggerBruiser: (x, z, isGold) => bruiserWave.trigger(x, z, isGold),
+      triggerCallout: (key, x, z) => calloutPool.trigger(key, x, z),
+    };
+
+    let simElapsed = 0;
+
+    // Pre-allocated zero-GC buffers for per-frame off-ball AI targets (max 11 per team)
+    const userAiTargetsX = new Float64Array(11);
+    const userAiTargetsZ = new Float64Array(11);
+    const userAiSprint = new Uint8Array(11);
+    const oppAiTargetsX = new Float64Array(11);
+    const oppAiTargetsZ = new Float64Array(11);
+    const oppAiSprint = new Uint8Array(11);
+
+    const aiMetaOut = {
+      pressIdx: -1,
+      runner1Idx: -1,
+      runner1Angle: 0,
+      runner2Idx: -1,
+      runner2Angle: 0,
+    };
 
     // 7. Spawn 11v11 Teams from Active My Club Squad (or Online Opponent Lineup)
     const localSpecs: MatchPlayerSpec[] = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
@@ -817,6 +918,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         diveTargetZ: 0,
         diveHeight: 1.0,
         gkHoldTimer: 0,
+        gkReactTimer: 0,
+        gkPendingDive: false,
+        gkTrackedShotId: 0,
         switchMomentumTimer: 0,
         pickupCooldown: 0,
         skillMoveType: 'none',
@@ -826,6 +930,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         skillDirX: 1,
         skillDirZ: 0,
         skillSide: 1,
+        standTackleCooldown: 0,
+        aiPassCooldown: 0,
+        aiRunSign: i % 2 === 0 ? 1 : -1,
+        playStyles: sp.playStyles ?? getPlayerPlayStyles({ shortName: sp.name, position: sp.slotLabel, role: sp.role, ovr: sp.ovr, pace: sp.pace, shooting: sp.shooting, passing: sp.passing }),
+        ankleBrokenTimer: 0,
+        rapidBurstTimer: 0,
+        rapidWasSprinting: false,
+        bruiserCd: 0,
       };
     });
 
@@ -861,6 +973,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         diveTargetZ: 0,
         diveHeight: 1.0,
         gkHoldTimer: 0,
+        gkReactTimer: 0,
+        gkPendingDive: false,
+        gkTrackedShotId: 0,
         switchMomentumTimer: 0,
         pickupCooldown: 0,
         skillMoveType: 'none',
@@ -870,6 +985,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         skillDirX: -1,
         skillDirZ: 0,
         skillSide: 1,
+        standTackleCooldown: 0,
+        aiPassCooldown: 0,
+        aiRunSign: i % 2 === 0 ? 1 : -1,
+        playStyles: sp.playStyles ?? getPlayerPlayStyles({ shortName: sp.name, position: sp.slotLabel, role: sp.role, ovr: sp.ovr, pace: sp.pace, shooting: sp.shooting, passing: sp.passing }),
+        ankleBrokenTimer: 0,
+        rapidBurstTimer: 0,
+        rapidWasSprinting: false,
+        bruiserCd: 0,
       };
     });
 
@@ -877,6 +1000,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.powerShotWindup.active = false;
       sim.awayPowerShotWindup.active = false;
       sim.powerTrailTimer = 0;
+      sim.ball.dipAccel = 0;
+      sim.ball.trailMode = 'fire';
       sim.rainbowProtectTimer = 0;
       sim.passTargetLockTimer = 0;
       sim.lockedReceiverId = null;
@@ -892,6 +1017,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.vz = 0;
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
         p.switchMomentumTimer = 0;
         p.pickupCooldown = 0;
         p.tackleTimer = 0;
@@ -899,6 +1027,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.skillMoveType = 'none';
         p.skillMoveTimer = 0;
         p.skillDodgeTimer = 0;
+        p.ankleBrokenTimer = 0;
+        p.rapidBurstTimer = 0;
+        p.rapidWasSprinting = false;
+        p.bruiserCd = 0;
         p.facing = Math.PI / 2;
         p.rig.group.position.set(p.x, 0, p.z);
       });
@@ -909,6 +1041,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.vz = 0;
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
         p.switchMomentumTimer = 0;
         p.pickupCooldown = 0;
         p.tackleTimer = 0;
@@ -916,6 +1051,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.skillMoveType = 'none';
         p.skillMoveTimer = 0;
         p.skillDodgeTimer = 0;
+        p.ankleBrokenTimer = 0;
+        p.rapidBurstTimer = 0;
+        p.rapidWasSprinting = false;
+        p.bruiserCd = 0;
         p.facing = -Math.PI / 2;
         p.rig.group.position.set(p.x, 0, p.z);
       });
@@ -1104,6 +1243,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.vz = 0;
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
         p.pickupCooldown = 0;
         if (p === gk) return;
         if (p.role === 'GK') {
@@ -1179,6 +1321,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.userTeam.forEach((p, idx) => {
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
         p.switchMomentumTimer = 0;
         p.pickupCooldown = 0;
         if (p.role === 'GK') {
@@ -1238,6 +1383,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.oppTeam.forEach((p, idx) => {
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
         p.switchMomentumTimer = 0;
         p.pickupCooldown = 0;
         if (p.role === 'GK') {
@@ -1696,6 +1844,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             passing: p.passing,
             stamina: Math.round(p.stamina),
             subbedIn: Boolean(p.isSubbedIn),
+            playStyles: p.playStyles,
           }))
         );
         setHalftimeBench(resolveBench());
@@ -1950,6 +2099,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.vz = 0;
         p.diveTimer = 0;
         p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
         p.pickupCooldown = 0;
       });
       defendingTeam.forEach((opp) => {
@@ -2354,7 +2506,447 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         aimArrow.update(true, ctrlGuest.x, ctrlGuest.z, aim.angle, 0.35, sim.shootTouch.active ? 'shoot' : sim.passCharge.active ? (sim.passCharge.isThrough ? 'through' : 'pass') : 'idle');
         targetRing.update(false, 0, 0, false, dt);
       }
+      pressRing.update(false, 0, 0, simElapsed);
+      runArrowA.update(false, 0, 0, 0, simElapsed);
+      runArrowB.update(false, 0, 0, 0, simElapsed);
       updateBroadcastCamera(dt, ctrlGuest);
+    };
+
+    const smoothSteerAI = (
+      p: SimPlayer,
+      tx: number,
+      tz: number,
+      maxSpeed: number,
+      ballX: number,
+      ballZ: number,
+      dt: number
+    ) => {
+      if (p.ankleBrokenTimer > 0) {
+        const freezeDamp = Math.pow(0.002, dt);
+        p.vx *= freezeDamp;
+        p.vz *= freezeDamp;
+        return;
+      }
+      const clampedTx = THREE.MathUtils.clamp(tx, -PITCH_LENGTH / 2 + 0.8, PITCH_LENGTH / 2 - 0.8);
+      const clampedTz = THREE.MathUtils.clamp(tz, -PITCH_WIDTH / 2 + 0.8, PITCH_WIDTH / 2 - 0.8);
+      const dx = clampedTx - p.x;
+      const dz = clampedTz - p.z;
+      const dist = Math.hypot(dx, dz);
+
+      let desiredVx = 0;
+      let desiredVz = 0;
+      let targetFacing = Math.atan2(ballX - p.x, ballZ - p.z);
+
+      if (dist > 0.35) {
+        const arrivalFactor = dist < 2.2 ? dist / 2.2 : 1;
+        const speed = maxSpeed * arrivalFactor;
+        desiredVx = (dx / dist) * speed;
+        desiredVz = (dz / dist) * speed;
+        if (dist > 0.85) {
+          targetFacing = Math.atan2(dx, dz);
+        }
+      }
+
+      const steer = 1 - Math.exp(-11.5 * dt);
+      p.vx += (desiredVx - p.vx) * steer;
+      p.vz += (desiredVz - p.vz) * steer;
+
+      let angleDiff = targetFacing - p.facing;
+      if (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      if (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      p.facing += angleDiff * (1 - Math.exp(-12 * dt));
+    };
+
+    const computeTeamDefenseTargets = (
+      defTeam: SimPlayer[],
+      attTeam: SimPlayer[],
+      atkDir: number, // +1 for User defending -50.2, -1 for Opp defending +50.2
+      controlledIdx: number,
+      isSecondManPress: boolean,
+      outX: Float64Array,
+      outZ: Float64Array,
+      outSprint: Uint8Array,
+      meta: typeof aiMetaOut,
+      recordMeta: boolean
+    ) => {
+      const ballX = sim.ball.x;
+      const ballZ = sim.ball.z;
+      const ownGoalX = -atkDir * 50.2;
+      const toGoalX = ownGoalX - ballX;
+      const toGoalZ = -ballZ;
+      const toGoalDist = Math.max(0.5, Math.hypot(toGoalX, toGoalZ));
+      const gx = toGoalX / toGoalDist;
+      const gz = toGoalZ / toGoalDist;
+
+      // Dynamic offside-line / defensive block X shift along pitch axis
+      const ballAtkX = ballX * atkDir; // -50 own goal -> +50 opp goal
+      const backlineRefAtk = THREE.MathUtils.clamp(ballAtkX - 15.5, -42.5, 6);
+      const midLineShiftAtk = THREE.MathUtils.clamp(ballAtkX * 0.56, -24, 24);
+      const fwdLineShiftAtk = THREE.MathUtils.clamp(ballAtkX * 0.52, -16, 28);
+
+      // 1. Identify 1st Defender (closest non-controlled outfielder within 18m, or 28m on 2nd-man press)
+      const pressRange = isSecondManPress ? 28 : 18.5;
+      let firstDefIdx = -1;
+      let firstDefDist = Infinity;
+      for (let i = 0; i < defTeam.length; i++) {
+        if (i === controlledIdx) continue;
+        const p = defTeam[i];
+        if (p.role === 'GK') continue;
+        const d = Math.hypot(p.x - ballX, p.z - ballZ);
+        if (d <= pressRange && d < firstDefDist) {
+          firstDefDist = d;
+          firstDefIdx = i;
+        }
+      }
+
+      // If no one was inside 18.5m and opponent is dangerously in our half, still commit nearest defender
+      if (firstDefIdx === -1 && ballAtkX < 4) {
+        for (let i = 0; i < defTeam.length; i++) {
+          if (i === controlledIdx) continue;
+          const p = defTeam[i];
+          if (p.role === 'GK') continue;
+          const d = Math.hypot(p.x - ballX, p.z - ballZ);
+          if (d < firstDefDist) {
+            firstDefDist = d;
+            firstDefIdx = i;
+          }
+        }
+      }
+
+      // 2. Identify 2nd Defender (next closest MID/DEF for passing-lane cut or backline cover)
+      let secondDefIdx = -1;
+      let secondDefScore = Infinity;
+      for (let i = 0; i < defTeam.length; i++) {
+        if (i === controlledIdx || i === firstDefIdx) continue;
+        const p = defTeam[i];
+        if (p.role === 'GK') continue;
+        const d = Math.hypot(p.x - ballX, p.z - ballZ);
+        const roleBias = p.role === 'MID' || p.role === 'DEF' ? 0 : 6;
+        if (d + roleBias < secondDefScore) {
+          secondDefScore = d + roleBias;
+          secondDefIdx = i;
+        }
+      }
+
+      // Find nearest dangerous open passing option on the attacking team for the 2nd Defender to cut off
+      const carrier = sim.ball.owner;
+      let passOpt: SimPlayer | null = null;
+      let bestPassThreat = -Infinity;
+      for (let j = 0; j < attTeam.length; j++) {
+        const att = attTeam[j];
+        if (att.role === 'GK' || att === carrier) continue;
+        const dToBall = Math.hypot(att.x - ballX, att.z - ballZ);
+        if (dToBall < 4 || dToBall > 28) continue;
+        // Prefer attackers closer to our goal and not tightly marked by controlled player
+        const advScore = -att.x * atkDir * 0.45 - dToBall * 0.25;
+        if (advScore > bestPassThreat) {
+          bestPassThreat = advScore;
+          passOpt = att;
+        }
+      }
+
+      if (recordMeta) {
+        meta.pressIdx = isSecondManPress ? firstDefIdx : -1;
+      }
+
+      // 3. Assign tactical coordinates for each outfield defender
+      for (let i = 0; i < defTeam.length; i++) {
+        outSprint[i] = 0;
+        const p = defTeam[i];
+        if (p.role === 'GK' || i === controlledIdx) {
+          outX[i] = p.x;
+          outZ[i] = p.z;
+          continue;
+        }
+
+        if (i === firstDefIdx) {
+          // 1st Defender: Sprint toward goal-side containment (between ball and own goal),
+          // closing cleanly into <1.6m standing-tackle window
+          const containDist = firstDefDist < 2.6 ? 0.65 : 1.35;
+          outX[i] = ballX + gx * containDist;
+          outZ[i] = ballZ + gz * containDist;
+          outSprint[i] = 1;
+          continue;
+        }
+
+        if (i === secondDefIdx) {
+          if (passOpt) {
+            // Cut the passing lane ~38% from dangerous receiver toward ball, slightly goal-side
+            outX[i] = THREE.MathUtils.lerp(passOpt.x, ballX, 0.36) + gx * 1.1;
+            outZ[i] = THREE.MathUtils.lerp(passOpt.z, ballZ, 0.36) + gz * 0.8;
+          } else if (firstDefIdx >= 0) {
+            // Cover space goal-side behind 1st Defender
+            const fd = defTeam[firstDefIdx];
+            outX[i] = fd.x + gx * 6.5;
+            outZ[i] = THREE.MathUtils.lerp(fd.z + gz * 4.5, p.homeZ * 0.55 + ballZ * 0.45, 0.45);
+          } else {
+            outX[i] = backlineRefAtk * atkDir;
+            outZ[i] = p.homeZ * 0.65 + ballZ * 0.35;
+          }
+          outSprint[i] = isSecondManPress ? 1 : 0;
+          continue;
+        }
+
+        // Compact unit shift preserving formation role
+        const compactZ = THREE.MathUtils.clamp(p.homeZ * 0.62 + ballZ * 0.38, -28, 28);
+        if (p.role === 'DEF') {
+          const homeOffset = (p.homeX * atkDir + 32) * 0.28;
+          const lineAtkX = THREE.MathUtils.clamp(backlineRefAtk + homeOffset, -43.5, 10);
+          outX[i] = lineAtkX * atkDir;
+          outZ[i] = compactZ;
+        } else if (p.role === 'MID') {
+          const homeAtk = p.homeX * atkDir;
+          const targetAtkX = THREE.MathUtils.clamp(homeAtk * 0.55 + midLineShiftAtk + (ballAtkX < -10 ? -6 : 0), -34, 24);
+          outX[i] = targetAtkX * atkDir;
+          outZ[i] = compactZ;
+        } else {
+          // Forwards stay higher as outlet while still dropping compactly with team shape
+          const homeAtk = p.homeX * atkDir;
+          const targetAtkX = THREE.MathUtils.clamp(homeAtk * 0.45 + fwdLineShiftAtk, -16, 30);
+          outX[i] = targetAtkX * atkDir;
+          outZ[i] = THREE.MathUtils.clamp(p.homeZ * 0.7 + ballZ * 0.3, -27, 27);
+        }
+      }
+    };
+
+    const computeTeamOffenseTargets = (
+      attTeam: SimPlayer[],
+      defTeam: SimPlayer[],
+      atkDir: number, // +1 for User attacking +50.2, -1 for Opp attacking -50.2
+      carrierIdx: number,
+      outX: Float64Array,
+      outZ: Float64Array,
+      outSprint: Uint8Array,
+      meta: typeof aiMetaOut,
+      recordMeta: boolean
+    ) => {
+      const ballX = sim.ball.x;
+      const ballZ = sim.ball.z;
+      const carrier = attTeam[carrierIdx];
+      const cx = carrier ? carrier.x : ballX;
+      const cz = carrier ? carrier.z : ballZ;
+      const carrierAtkX = cx * atkDir;
+      const carrierFwd = carrier ? Math.sin(carrier.facing) * atkDir : 1;
+
+      // Find deepest opponent outfield defender for accurate onside line
+      let lastDefAtkX = 12;
+      for (let d = 0; d < defTeam.length; d++) {
+        const df = defTeam[d];
+        if (df.role === 'GK') continue;
+        const dfAtk = df.x * atkDir;
+        if (dfAtk > lastDefAtkX) lastDefAtkX = dfAtk;
+      }
+      lastDefAtkX = THREE.MathUtils.clamp(lastDefAtkX, -18, 45.5);
+
+      // Default formation-shifted coordinates + mark role groups
+      const ballProgress = THREE.MathUtils.clamp(carrierAtkX, -42, 46);
+      const isWideCross = carrierAtkX > 16 && Math.abs(cz) > 14;
+      const isMidOrFinalThirdFacingFwd = carrierAtkX > -5 && carrierFwd > 0.08;
+
+      let runner1Idx = -1;
+      let runner2Idx = -1;
+      let frontPostIdx = -1;
+      let backPostIdx = -1;
+
+      if (isWideCross) {
+        // 1. Box Runs on Crosses: Central striker -> front post, far-side winger/attacker -> back post
+        let bestFpScore = -Infinity;
+        for (let i = 0; i < attTeam.length; i++) {
+          if (i === carrierIdx) continue;
+          const p = attTeam[i];
+          if (p.role === 'GK') continue;
+          const isCentral = Math.abs(p.homeZ) < 10 ? 8 : 0;
+          const isSt = p.positionLabel === 'ST' || p.positionLabel === 'CF' ? 12 : p.role === 'FWD' ? 6 : 0;
+          const sc = isSt + isCentral + p.x * atkDir * 0.2;
+          if (sc > bestFpScore) {
+            bestFpScore = sc;
+            frontPostIdx = i;
+          }
+        }
+        let bestBpScore = -Infinity;
+        const crossSideSign = Math.sign(cz) || 1;
+        for (let i = 0; i < attTeam.length; i++) {
+          if (i === carrierIdx || i === frontPostIdx) continue;
+          const p = attTeam[i];
+          if (p.role === 'GK') continue;
+          const oppFlank = Math.sign(p.homeZ) !== crossSideSign ? 10 : 0;
+          const roleBoost = p.role === 'FWD' ? 10 : p.positionLabel === 'CAM' ? 7 : 0;
+          const sc = oppFlank + roleBoost - Math.hypot(p.x - atkDir * 40, p.z + crossSideSign * 6) * 0.25;
+          if (sc > bestBpScore) {
+            bestBpScore = sc;
+            backPostIdx = i;
+          }
+        }
+        runner1Idx = frontPostIdx;
+        runner2Idx = backPostIdx;
+      } else if (isMidOrFinalThirdFacingFwd) {
+        // 2. Forward Runs in Behind (ST, LW, RW, CAM): pick top 1-2 forwards/CAMs
+        let best1 = -Infinity;
+        let best2 = -Infinity;
+        for (let i = 0; i < attTeam.length; i++) {
+          if (i === carrierIdx) continue;
+          const p = attTeam[i];
+          if (p.role === 'GK') continue;
+          const isAttacker =
+            p.role === 'FWD' || p.positionLabel === 'CAM' || p.positionLabel === 'LM' || p.positionLabel === 'RM';
+          if (!isAttacker) continue;
+          const distToCarrier = Math.hypot(p.x - cx, p.z - cz);
+          if (distToCarrier > 36) continue;
+          const posPriority = p.role === 'FWD' ? 14 : p.positionLabel === 'CAM' ? 10 : 6;
+          const forwardness = p.x * atkDir * 0.35;
+          const score = posPriority + forwardness - Math.abs(distToCarrier - 16) * 0.22;
+          if (score > best1) {
+            best2 = best1;
+            runner2Idx = runner1Idx;
+            best1 = score;
+            runner1Idx = i;
+          } else if (score > best2) {
+            best2 = score;
+            runner2Idx = i;
+          }
+        }
+      }
+
+      if (recordMeta) {
+        meta.runner1Idx = runner1Idx;
+        meta.runner2Idx = runner2Idx;
+      }
+
+      // 3. Assign every off-ball attacking teammate's target position
+      for (let i = 0; i < attTeam.length; i++) {
+        outSprint[i] = 0;
+        const p = attTeam[i];
+        if (p.role === 'GK' || i === carrierIdx) {
+          outX[i] = p.x;
+          outZ[i] = p.z;
+          continue;
+        }
+
+        // Cross Box Runners
+        if (i === frontPostIdx) {
+          const crossSideSign = Math.sign(cz) || 1;
+          outX[i] = atkDir * 41.2;
+          outZ[i] = crossSideSign * 3.8;
+          outSprint[i] = 1;
+          if (recordMeta) {
+            meta.runner1Idx = i;
+            meta.runner1Angle = Math.atan2(outX[i] - p.x, outZ[i] - p.z);
+          }
+          continue;
+        }
+        if (i === backPostIdx) {
+          const crossSideSign = Math.sign(cz) || 1;
+          outX[i] = atkDir * 42.6;
+          outZ[i] = -crossSideSign * 5.8;
+          outSprint[i] = 1;
+          if (recordMeta) {
+            meta.runner2Idx = i;
+            meta.runner2Angle = Math.atan2(outX[i] - p.x, outZ[i] - p.z);
+          }
+          continue;
+        }
+
+        // Triggered Forward Runs in Behind (diagonal into open channel, staying just onside)
+        if (i === runner1Idx || i === runner2Idx) {
+          const onsideTargetAtk = Math.min(44.5, Math.max(carrierAtkX + 14.5, lastDefAtkX - 0.55));
+          const diagOffsetZ =
+            Math.abs(p.homeZ) > 10
+              ? -Math.sign(p.homeZ) * 4.2 // wingers cut diagonally inside toward half-space
+              : p.aiRunSign * 5.2; // central forwards dart into inside channels
+          const targetZ = THREE.MathUtils.clamp(p.homeZ * 0.78 + diagOffsetZ, -25, 25);
+          outX[i] = onsideTargetAtk * atkDir;
+          outZ[i] = targetZ;
+          outSprint[i] = 1;
+          if (recordMeta) {
+            const ang = Math.atan2(outX[i] - p.x, outZ[i] - p.z);
+            if (i === runner1Idx) meta.runner1Angle = ang;
+            else meta.runner2Angle = ang;
+          }
+          continue;
+        }
+
+        // Support Angles & Triangle Passing (MID & Fullbacks) + Rest-Defense CBs
+        const isFullback =
+          p.positionLabel === 'LB' ||
+          p.positionLabel === 'RB' ||
+          p.positionLabel === 'LWB' ||
+          p.positionLabel === 'RWB';
+
+        let tx: number;
+        let tz: number;
+
+        if (p.role === 'MID' || isFullback) {
+          // Position 6m–14m from ball carrier at a clean diagonal support triangle
+          const homeAtk = p.homeX * atkDir;
+          const desiredShiftAtk = isFullback
+            ? THREE.MathUtils.clamp(ballProgress - 4 + (homeAtk + 24) * 0.25, -34, 34)
+            : THREE.MathUtils.clamp(ballProgress + (homeAtk + 8) * 0.45, -30, 36);
+          tx = desiredShiftAtk * atkDir;
+
+          // Keep width for fullbacks/wide mids, open triangle offset for CMs/CDMs/CAMs
+          const lateralSign = Math.abs(p.homeZ) > 3 ? Math.sign(p.homeZ) : p.aiRunSign;
+          const baseWidth = isFullback ? 20 : Math.abs(p.homeZ) > 12 ? Math.abs(p.homeZ) : 9.5;
+          tz = THREE.MathUtils.clamp(
+            lateralSign * baseWidth * 0.65 + cz * 0.35,
+            -29,
+            29
+          );
+
+          // Pull/push distance into crisp 6m-14m triangle range for nearby support players
+          const dxC = tx - cx;
+          const dzC = tz - cz;
+          const dC = Math.hypot(dxC, dzC);
+          if (dC > 14 && Math.hypot(p.x - cx, p.z - cz) < 22) {
+            const scale = 11.5 / dC;
+            tx = cx + dxC * scale;
+            tz = cz + dzC * scale;
+          } else if (dC < 6 && dC > 0.1) {
+            const scale = 7.5 / dC;
+            tx = cx + dxC * scale;
+            tz = cz + dzC * scale;
+          }
+
+          // Pass-lane occlusion check: don't hide directly behind a defender!
+          const ldx = tx - cx;
+          const ldz = tz - cz;
+          const lLen = Math.hypot(ldx, ldz);
+          if (lLen > 2) {
+            const ux = ldx / lLen;
+            const uz = ldz / lLen;
+            for (let d = 0; d < defTeam.length; d++) {
+              const df = defTeam[d];
+              if (df.role === 'GK') continue;
+              const proj = (df.x - cx) * ux + (df.z - cz) * uz;
+              if (proj > 1.2 && proj < lLen - 0.8) {
+                const perpX = -uz;
+                const perpZ = ux;
+                const signedPerp = (df.x - cx) * perpX + (df.z - cz) * perpZ;
+                if (Math.abs(signedPerp) < 2.2) {
+                  // Step laterally out of the defender's shadow toward pitch interior
+                  const shiftDir = tz * perpZ >= 0 ? -1 : 1;
+                  const side = Math.abs(signedPerp) > 0.2 ? -Math.sign(signedPerp) : shiftDir;
+                  tx = THREE.MathUtils.clamp(tx + perpX * side * 4.5, -45, 45);
+                  tz = THREE.MathUtils.clamp(tz + perpZ * side * 4.5, -29, 29);
+                  break;
+                }
+              }
+            }
+          }
+        } else if (p.role === 'FWD') {
+          // Remaining forward not currently sprinting in behind: stay near onside pocket
+          const pocketAtk = Math.min(43, Math.min(lastDefAtkX - 1.2, Math.max(ballProgress + 8, p.homeX * atkDir)));
+          tx = pocketAtk * atkDir;
+          tz = THREE.MathUtils.clamp(p.homeZ * 0.8 + cz * 0.2, -26, 26);
+        } else {
+          // Rest-defense center-backs hold ~18m behind the ball to guard against counters
+          const cbAtk = THREE.MathUtils.clamp(ballProgress - 20 + (p.homeX * atkDir + 34) * 0.35, -42, 12);
+          tx = cbAtk * atkDir;
+          tz = THREE.MathUtils.clamp(p.homeZ * 0.65 + cz * 0.35, -20, 20);
+        }
+
+        outX[i] = tx;
+        outZ[i] = tz;
+      }
     };
 
     const stepSimulation = (rawDt: number) => {
@@ -2364,8 +2956,19 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
       if (pausedRef.current || endedRef.current) return;
       const dt = Math.min(rawDt, 0.05);
+      simElapsed += dt;
+
+      tricksterBurst.update(dt);
+      bruiserWave.update(dt);
+      calloutPool.update(dt);
+      if (sim.matchPhase !== 'PLAYING' || sim.goalResetTimer > 0 || sim.vsaResetTimer > 0 || sim.setPiece.active) {
+        speedLines.update(false, 0, 0, 0, simElapsed);
+      }
 
       if (modeRef.current === 'vs_attack' && vsaPreKickoffActiveRef.current) {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         const koFocus =
           sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
           sim.userTeam[sim.controlledIndex];
@@ -2380,6 +2983,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       // Halftime pause (offline Team Management overlay OR brief 1.4s online banner)
       if (sim.matchPhase === 'HALFTIME') {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         if (isOnlineHost && sim.halftimeTimer > 0) {
           sim.halftimeTimer -= dt;
           if (sim.halftimeTimer <= 0) {
@@ -2415,6 +3021,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       // Active Out-of-Bounds Set-Piece Reset Window (~0.8s or early user pass/shoot input)
       if (sim.setPiece.active) {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         sim.setPiece.timer -= dt;
         const sp = sim.setPiece;
         sim.ball.x = sp.spotX;
@@ -2441,6 +3050,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
 
       if (sim.vsaResetTimer > 0) {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         sim.vsaResetTimer -= dt;
         sim.ball.x += sim.ball.vx * dt * 0.4;
         sim.ball.y = Math.max(0.45, sim.ball.y - dt * 2.5);
@@ -2459,6 +3071,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
 
       if (sim.goalResetTimer > 0) {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         sim.goalResetTimer -= dt;
         // Let ball slow inside net during celebration
         sim.ball.x += sim.ball.vx * dt * 0.35;
@@ -2484,6 +3099,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       // Manual Kickoff Wait State (Start, Halftime, After Goals in H2H)
       if (sim.matchPhase === 'KICKOFF_WAIT') {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         sim.ball.x = 0;
         sim.ball.y = 0.45;
         sim.ball.z = 0;
@@ -2620,6 +3238,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       // Manual Goal Kick Wait State
       if (sim.matchPhase === 'GOAL_KICK_WAIT') {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
         const gkState = sim.goalKickState;
         sim.ball.x = gkState.spotX;
         sim.ball.y = 0.45;
@@ -2744,10 +3365,20 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.userTeam.forEach((p) => {
         if (p.pickupCooldown > 0) p.pickupCooldown = Math.max(0, p.pickupCooldown - dt);
         if (p.skillDodgeTimer > 0) p.skillDodgeTimer = Math.max(0, p.skillDodgeTimer - dt);
+        if (p.standTackleCooldown > 0) p.standTackleCooldown = Math.max(0, p.standTackleCooldown - dt);
+        if (p.aiPassCooldown > 0) p.aiPassCooldown = Math.max(0, p.aiPassCooldown - dt);
+        if (p.ankleBrokenTimer > 0) p.ankleBrokenTimer = Math.max(0, p.ankleBrokenTimer - dt);
+        if (p.rapidBurstTimer > 0) p.rapidBurstTimer = Math.max(0, p.rapidBurstTimer - dt);
+        if (p.bruiserCd > 0) p.bruiserCd = Math.max(0, p.bruiserCd - dt);
       });
       sim.oppTeam.forEach((p) => {
         if (p.pickupCooldown > 0) p.pickupCooldown = Math.max(0, p.pickupCooldown - dt);
         if (p.skillDodgeTimer > 0) p.skillDodgeTimer = Math.max(0, p.skillDodgeTimer - dt);
+        if (p.standTackleCooldown > 0) p.standTackleCooldown = Math.max(0, p.standTackleCooldown - dt);
+        if (p.aiPassCooldown > 0) p.aiPassCooldown = Math.max(0, p.aiPassCooldown - dt);
+        if (p.ankleBrokenTimer > 0) p.ankleBrokenTimer = Math.max(0, p.ankleBrokenTimer - dt);
+        if (p.rapidBurstTimer > 0) p.rapidBurstTimer = Math.max(0, p.rapidBurstTimer - dt);
+        if (p.bruiserCd > 0) p.bruiserCd = Math.max(0, p.bruiserCd - dt);
       });
       if (sim.autoSwitchCooldown > 0) {
         sim.autoSwitchCooldown = Math.max(0, sim.autoSwitchCooldown - dt);
@@ -2809,7 +3440,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       stepChargeIndicators(dt);
 
-      // 1. Move Controlled User Player (camera-relative screen axes + smooth receiver path momentum + stamina)
+      // 1. Move Controlled User Player (camera-relative screen axes + PlayStyles + smooth receiver path momentum + stamina)
       const controlled = curControlled;
       if (controlled) {
         const screenInput = getScreenDirectionalInput();
@@ -2818,7 +3449,37 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         const staminaFactor = 0.78 + 0.22 * (controlled.stamina / 100);
         const baseSpeed = 11.2 * ovrScale * paceScale * staminaFactor;
         const isSprinting = sim.sprintHeld || controlled.rouletteTimer > 0;
-        const speed = isSprinting ? baseSpeed * 1.38 : baseSpeed;
+        const accelTier = getPlayStyleTier(controlled.playStyles, 'accelerator');
+        const tricksterTier = getPlayStyleTier(controlled.playStyles, 'trickster');
+        const activelySprinting =
+          isSprinting &&
+          screenInput.hasInput &&
+          controlled.skillMoveTimer <= 0 &&
+          controlled.tackleTimer <= 0 &&
+          controlled.ankleBrokenTimer <= 0;
+
+        if (!controlled.rapidWasSprinting && activelySprinting && accelTier !== 'none') {
+          controlled.rapidBurstTimer = 1.5;
+          calloutPool.trigger('rapid', controlled.x, controlled.z);
+        }
+        controlled.rapidWasSprinting = activelySprinting;
+
+        const rapidSpeedMult =
+          controlled.rapidBurstTimer > 0 && isSprinting && accelTier !== 'none'
+            ? accelTier === 'gold'
+              ? 1.24
+              : 1.2
+            : 1.0;
+        const speed = (isSprinting ? baseSpeed * 1.38 : baseSpeed) * rapidSpeedMult;
+
+        speedLines.update(
+          activelySprinting && controlled.rapidBurstTimer > 0 && accelTier !== 'none',
+          controlled.x,
+          controlled.z,
+          controlled.facing,
+          simElapsed,
+          accelTier === 'gold'
+        );
 
         // Realistic stamina drain during active play
         const ctrlDrain = (isSprinting && screenInput.hasInput ? 1.85 : screenInput.hasInput ? 0.95 : 0.32) * dt;
@@ -2870,7 +3531,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           }
         }
 
-        if (controlled.skillMoveTimer > 0) {
+        if (controlled.ankleBrokenTimer > 0) {
+          const freezeDamp = Math.pow(0.002, dt);
+          controlled.vx *= freezeDamp;
+          controlled.vz *= freezeDamp;
+        } else if (controlled.skillMoveTimer > 0) {
           controlled.skillMoveTimer = Math.max(0, controlled.skillMoveTimer - dt);
           const progress =
             controlled.skillMoveDuration > 0
@@ -2880,25 +3545,28 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           const fwdZ = controlled.skillDirZ;
           const latX = -fwdZ;
           const latZ = fwdX;
+          const trickBoost =
+            tricksterTier === 'gold' ? 1.28 : tricksterTier === 'silver' ? 1.18 : 1.0;
 
           if (controlled.skillMoveType === 'rainbow') {
-            // Player sprints forward under the rainbow flick arc
-            const burst = baseSpeed * 1.48;
+            // Player sprints forward under the rainbow flick arc (explosive burst for Trickster)
+            const burst = baseSpeed * 1.48 * trickBoost;
             controlled.vx = fwdX * burst;
             controlled.vz = fwdZ * burst;
             controlled.facing = Math.atan2(fwdX, fwdZ);
           } else if (controlled.skillMoveType === 'elastico') {
-            // Quick lateral left-right snap burst (vx/vz lateral + forward impulse)
+            // Quick lateral left-right snap burst (sharper cut + exit burst for Trickster)
             const snapPhase = progress < 0.42 ? 1 : -1;
-            const latSpeed = snapPhase * controlled.skillSide * (progress < 0.42 ? 15.5 : 17.5);
-            const fwdSpeed = progress < 0.42 ? baseSpeed * 0.85 : baseSpeed * 1.52;
+            const latBase = progress < 0.42 ? 15.5 : 17.5;
+            const latSpeed = snapPhase * controlled.skillSide * latBase * trickBoost;
+            const fwdSpeed = (progress < 0.42 ? baseSpeed * 0.85 : baseSpeed * 1.52) * trickBoost;
             controlled.vx = fwdX * fwdSpeed + latX * latSpeed;
             controlled.vz = fwdZ * fwdSpeed + latZ * latSpeed;
             controlled.facing = Math.atan2(fwdX, fwdZ);
           } else if (controlled.skillMoveType === 'roulette') {
             // Curve tightly past defender while spinning 360 degrees
-            const arcSide = Math.sin(progress * Math.PI) * controlled.skillSide * 8.5;
-            const fwdSpeed = baseSpeed * 1.32;
+            const arcSide = Math.sin(progress * Math.PI) * controlled.skillSide * 8.5 * trickBoost;
+            const fwdSpeed = baseSpeed * 1.32 * trickBoost;
             controlled.vx = fwdX * fwdSpeed + latX * arcSide;
             controlled.vz = fwdZ * fwdSpeed + latZ * arcSide;
           }
@@ -2918,7 +3586,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             controlled.facing = Math.atan2(PITCH_LENGTH / 2 - 1 - controlled.x, -controlled.z);
           }
         } else if (screenInput.hasInput) {
-          const blendRate = controlled.switchMomentumTimer > 0 ? 14 : 28;
+          const baseBlend = controlled.switchMomentumTimer > 0 ? 14 : 28;
+          const blendRate =
+            controlled.rapidBurstTimer > 0 && isSprinting && accelTier !== 'none'
+              ? baseBlend * 1.48
+              : baseBlend;
           const t = Math.min(1, blendRate * dt);
           let targetVx = screenInput.x * speed;
           let targetVz = screenInput.z * speed;
@@ -2992,6 +3664,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
         // 1. If GK caught/claimed the ball -> hold briefly, then pass out to a teammate
         if (sim.ball.owner === gk) {
+          gk.gkReactTimer = 0;
+          gk.gkPendingDive = false;
+          gk.gkTrackedShotId = 0;
           gk.gkHoldTimer -= dt;
           gk.vx = (goalLineX + forwardSign * 1.5 - gk.x) * 4;
           gk.vz = (0 - gk.z) * 4;
@@ -3035,15 +3710,24 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           return;
         }
 
-        // 2. Active 3D Diving Save Physics (rotation.z handled in animatePlayerRig)
+        if (sim.ball.owner !== null) {
+          gk.gkReactTimer = 0;
+          gk.gkPendingDive = false;
+          gk.gkTrackedShotId = 0;
+        }
+
+        // 2. Active 3D Diving Save Physics (30% reduced dive speed cap so corners beat the keeper cleanly)
         if (gk.diveTimer > 0) {
           gk.diveTimer = Math.max(0, gk.diveTimer - dt);
-          gk.vx = (goalLineX + forwardSign * 0.4 - gk.x) * 6;
-          gk.vz = (gk.diveTargetZ - gk.z) * 8.5;
+          const diveElapsed = Math.max(0, gk.diveDuration - gk.diveTimer);
+          const diveRamp = Math.min(1, diveElapsed / 0.14);
+          const maxDiveLateral = 6.2 * diveRamp;
+          gk.vx = (goalLineX + forwardSign * 0.4 - gk.x) * 4.2;
+          gk.vz = THREE.MathUtils.clamp((gk.diveTargetZ - gk.z) * 5.6, -maxDiveLateral, maxDiveLateral);
           return;
         }
 
-        // 3. Diving Save Prediction when a shot (speed > 14) heads toward this GK's goal
+        // 3. Diving Save Prediction with realistic 0.18s–0.25s human reaction delay
         const ballSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
         const isIncomingShot =
           sim.ball.owner === null &&
@@ -3055,32 +3739,61 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (isIncomingShot) {
           const tCross = (goalLineX - sim.ball.x) / sim.ball.vx;
           if (tCross > 0.01 && tCross < 1.35) {
-            const predZ =
-              sim.ball.z + sim.ball.vz * tCross + 0.5 * sim.ball.curveZ * tCross * tCross;
-            const predY = Math.max(
-              0.45,
-              sim.ball.y + sim.ball.vy * tCross - 0.5 * 18 * tCross * tCross
-            );
-            if (Math.abs(predZ) <= GOAL_HALF_WIDTH + 1.8) {
-              const targetZ = THREE.MathUtils.clamp(
-                predZ,
-                -GOAL_HALF_WIDTH + 0.25,
-                GOAL_HALF_WIDTH - 0.25
+            const activeShotKey = sim.ball.shotId || -1;
+            if (!gk.gkPendingDive && gk.gkTrackedShotId !== activeShotKey) {
+              gk.gkTrackedShotId = activeShotKey;
+              gk.gkPendingDive = true;
+              const ovrReactionBonus = THREE.MathUtils.clamp((gk.ovr - 110) * 0.002, 0, 0.025);
+              gk.gkReactTimer = THREE.MathUtils.clamp(
+                0.24 - ovrReactionBonus - Math.random() * 0.035,
+                0.18,
+                0.25
               );
-              const dz = targetZ - gk.z;
-              if (Math.abs(dz) > 0.3 || predY > 1.1 || ballSpeed > 20) {
-                gk.diveDuration = 0.72;
-                gk.diveTimer = 0.72;
-                gk.diveDir = dz >= 0 ? 1 : -1;
-                gk.diveTargetZ = targetZ;
-                gk.diveHeight = THREE.MathUtils.clamp(predY - 0.65, 0.3, 2.05);
+            }
+
+            if (gk.gkPendingDive && gk.gkReactTimer > 0) {
+              gk.gkReactTimer = Math.max(0, gk.gkReactTimer - dt);
+              // Hold balanced stance during human reaction beat instead of frame-1 teleporting
+              gk.vx *= Math.pow(0.06, dt);
+              gk.vz *= Math.pow(0.06, dt);
+              if (gk.gkReactTimer > 0) {
                 return;
               }
             }
+
+            if (gk.gkPendingDive) {
+              gk.gkPendingDive = false;
+              // Keeper misreads part of late curve spin (62% read) so Finesse Expert shots bend past fingertips
+              const predZ =
+                sim.ball.z + sim.ball.vz * tCross + 0.5 * (sim.ball.curveZ * 0.62) * tCross * tCross;
+              const predY = Math.max(
+                0.45,
+                sim.ball.y + sim.ball.vy * tCross - 0.5 * (18 + sim.ball.dipAccel * 0.5) * tCross * tCross
+              );
+              if (Math.abs(predZ) <= GOAL_HALF_WIDTH + 1.4) {
+                const targetZ = THREE.MathUtils.clamp(
+                  predZ,
+                  -GOAL_HALF_WIDTH + 0.3,
+                  GOAL_HALF_WIDTH - 0.3
+                );
+                const dz = targetZ - gk.z;
+                if (Math.abs(dz) > 0.28 || predY > 1.05 || ballSpeed > 18) {
+                  gk.diveDuration = 0.72;
+                  gk.diveTimer = 0.72;
+                  gk.diveDir = dz >= 0 ? 1 : -1;
+                  gk.diveTargetZ = targetZ;
+                  gk.diveHeight = THREE.MathUtils.clamp(predY - 0.65, 0.25, 1.85);
+                  return;
+                }
+              }
+            }
           }
+        } else {
+          gk.gkPendingDive = false;
+          gk.gkReactTimer = 0;
         }
 
-        // 4. 1v1 Rush: attacker enters penalty box (< 16 from goal line) and distToBall < 10 unblocked
+        // 4. 1v1 Rush: reduced rush speed (8.2 vs 11.4) so Trickster moves & angled finishes beat rushing GK
         const boxDepth = Math.abs(sim.ball.x - goalLineX);
         const distToBall = Math.hypot(gk.x - sim.ball.x, gk.z - sim.ball.z);
         const oppAttackingBox =
@@ -3101,12 +3814,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             const dx = sim.ball.x - gk.x;
             const dz = sim.ball.z - gk.z;
             const d = Math.max(0.1, Math.hypot(dx, dz));
-            gk.vx = (dx / d) * 11.4;
-            gk.vz = (dz / d) * 11.4;
+            gk.vx = (dx / d) * 8.2;
+            gk.vz = (dz / d) * 8.2;
             gk.facing = Math.atan2(dx, dz);
 
-            // Smother & claim ball within 1.3 units!
-            if (d < 1.3 && sim.ball.y < 2.1 && gk.pickupCooldown <= 0) {
+            const carrierDodging = Boolean(
+              sim.ball.owner && (sim.ball.owner.skillDodgeTimer > 0 || sim.ball.owner.skillMoveTimer > 0)
+            );
+            // Tightened smother radius (~1.05m) and bypassed when attacker executes a skill move
+            if (!carrierDodging && d < 1.05 && sim.ball.y < 1.95 && gk.pickupCooldown <= 0) {
               sim.ball.owner = gk;
               gk.gkHoldTimer = 0.8;
               sim.ball.pickupCooldown = 0.3;
@@ -3121,65 +3837,107 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           }
         }
 
-        // 5. Goal-line Positioning: strafe along goal line tracking ball's lateral angle
+        // 5. Goal-line Positioning: lateral shuffle speed capped 30% lower (7.35 m/s)
         const patrolX = goalLineX + forwardSign * 0.65;
         const desiredZ = THREE.MathUtils.clamp(
-          sim.ball.z * 0.65,
+          sim.ball.z * 0.58,
           -GOAL_HALF_WIDTH + 0.5,
           GOAL_HALF_WIDTH - 0.5
         );
-        gk.vx = (patrolX - gk.x) * 4.8;
-        gk.vz = THREE.MathUtils.clamp((desiredZ - gk.z) * 5.8, -10.5, 10.5);
+        gk.vx = (patrolX - gk.x) * 3.4;
+        gk.vz = THREE.MathUtils.clamp((desiredZ - gk.z) * 4.0, -7.35, 7.35);
       };
 
-      // 2. Smart Teammate AI (User Team off-ball)
+      // 2. Tactical Teammate AI (User Team off-ball: runs in behind, triangles, box runs, 1st/2nd def & 2nd-man press)
       const userHasBall = sim.ball.owner ? sim.ball.owner.isUser : sim.ball.lastTouchIsUser;
-      sim.userTeam.forEach((p, idx) => {
+      const activeUserIdx = sim.userTeam.findIndex((p) => p.id === activePlayerIdRef.current);
+      const ctrlIdxResolved = activeUserIdx >= 0 ? activeUserIdx : sim.controlledIndex;
+
+      aiMetaOut.pressIdx = -1;
+      aiMetaOut.runner1Idx = -1;
+      aiMetaOut.runner2Idx = -1;
+
+      if (userHasBall) {
+        const carrierIdx = sim.ball.owner && sim.ball.owner.isUser
+          ? sim.userTeam.indexOf(sim.ball.owner)
+          : ctrlIdxResolved;
+        computeTeamOffenseTargets(
+          sim.userTeam,
+          sim.oppTeam,
+          1,
+          carrierIdx,
+          userAiTargetsX,
+          userAiTargetsZ,
+          userAiSprint,
+          aiMetaOut,
+          true
+        );
+      } else {
+        computeTeamDefenseTargets(
+          sim.userTeam,
+          sim.oppTeam,
+          1,
+          ctrlIdxResolved,
+          sim.pressHeld,
+          userAiTargetsX,
+          userAiTargetsZ,
+          userAiSprint,
+          aiMetaOut,
+          true
+        );
+      }
+
+      for (let idx = 0; idx < sim.userTeam.length; idx++) {
+        const p = sim.userTeam[idx];
         if (p.role === 'GK') {
           updateGoalkeeperAI(p, true);
-          return;
+          continue;
         }
-        if (p.id === activePlayerIdRef.current) return;
+        if (idx === ctrlIdxResolved) continue;
 
-        let tx = p.homeX;
-        let tz = p.homeZ;
-        if (userHasBall) {
-          if (p.role === 'FWD') {
-            tx = Math.min(44, Math.max(p.homeX + 20, sim.ball.x + 12));
-            tz = p.homeZ + Math.sin(performance.now() * 0.0015 + idx) * 3;
-          } else if (p.role === 'MID') {
-            tx = THREE.MathUtils.clamp(sim.ball.x + (p.homeX + 12) * 0.65, -26, 36);
-            tz = p.homeZ;
-          } else {
-            tx = THREE.MathUtils.clamp(sim.ball.x - 18 + (p.homeX + 32) * 0.5, -42, 12);
-            tz = p.homeZ;
-          }
-        } else {
-          if (sim.pressHeld && idx === findClosestIndex(sim.userTeam, sim.ball.x, sim.ball.z, sim.controlledIndex)) {
-            tx = sim.ball.x;
-            tz = sim.ball.z;
-          } else {
-            tx = Math.max(-44, Math.min(p.homeX, sim.ball.x - 8));
-            tz = p.homeZ * 0.8 + sim.ball.z * 0.2;
-          }
-        }
-
-        const dx = tx - p.x;
-        const dz = tz - p.z;
-        const dist = Math.hypot(dx, dz);
-        const staminaFactor = 0.8 + 0.2 * (p.stamina / 100);
-        const aiSpeed = 9.5 * staminaFactor;
+        const staminaFactor = 0.82 + 0.18 * (p.stamina / 100);
+        const paceBoost = 0.94 + ((p.pace ?? 90) - 90) * 0.004;
+        const isSprintingRole = userAiSprint[idx] === 1;
+        const aiSpeed = (isSprintingRole ? 11.4 : 8.9) * paceBoost * staminaFactor;
         const moveRatio = Math.min(1.2, Math.hypot(p.vx, p.vz) / 10);
-        p.stamina = Math.max(15, p.stamina - (0.42 + moveRatio * 0.72) * dt);
-        if (dist > 0.8) {
-          p.vx = (dx / dist) * aiSpeed;
-          p.vz = (dz / dist) * aiSpeed;
-          p.facing = Math.atan2(dx, dz);
+        p.stamina = Math.max(15, p.stamina - (0.38 + moveRatio * (isSprintingRole ? 0.85 : 0.6)) * dt);
+
+        smoothSteerAI(p, userAiTargetsX[idx], userAiTargetsZ[idx], aiSpeed, sim.ball.x, sim.ball.z, dt);
+      }
+
+      // Update subtle 3D off-ball tactical indicators (Press Ring + Run Arrows)
+      if (!userHasBall && sim.pressHeld && aiMetaOut.pressIdx >= 0) {
+        const pressMate = sim.userTeam[aiMetaOut.pressIdx];
+        if (pressMate && pressMate.role !== 'GK') {
+          pressRing.update(true, pressMate.x, pressMate.z, simElapsed);
         } else {
-          p.vx *= 0.85;
-          p.vz *= 0.85;
+          pressRing.update(false, 0, 0, simElapsed);
         }
-      });
+      } else {
+        pressRing.update(false, 0, 0, simElapsed);
+      }
+
+      if (userHasBall && aiMetaOut.runner1Idx >= 0 && aiMetaOut.runner1Idx !== ctrlIdxResolved) {
+        const r1 = sim.userTeam[aiMetaOut.runner1Idx];
+        if (r1 && r1.role !== 'GK') {
+          runArrowA.update(true, r1.x, r1.z, aiMetaOut.runner1Angle, simElapsed, 0);
+        } else {
+          runArrowA.update(false, 0, 0, 0, simElapsed);
+        }
+      } else {
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+      }
+
+      if (userHasBall && aiMetaOut.runner2Idx >= 0 && aiMetaOut.runner2Idx !== ctrlIdxResolved && aiMetaOut.runner2Idx !== aiMetaOut.runner1Idx) {
+        const r2 = sim.userTeam[aiMetaOut.runner2Idx];
+        if (r2 && r2.role !== 'GK') {
+          runArrowB.update(true, r2.x, r2.z, aiMetaOut.runner2Angle, simElapsed, 1.8);
+        } else {
+          runArrowB.update(false, 0, 0, 0, simElapsed);
+        }
+      } else {
+        runArrowB.update(false, 0, 0, 0, simElapsed);
+      }
 
       // 3. Smart Opponent AI OR Online Guest Controller (on Host)
       if (sim.awaySkillCooldown > 0) {
@@ -3243,40 +4001,63 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               const dm = Math.max(0.01, Math.hypot(dx, dz));
               const fx = dx / dm;
               const fz = dz / dm;
-              sim.awaySkillCooldown = 1.5;
+              const gTrickTier = getPlayStyleTier(awayCtrl.playStyles, 'trickster');
+              const durScale = gTrickTier === 'gold' ? 0.55 : gTrickTier === 'silver' ? 0.65 : 1.0;
+              sim.awaySkillCooldown = gTrickTier === 'gold' ? 0.525 : gTrickTier === 'silver' ? 0.75 : 1.5;
               awayCtrl.skillMoveType = gi.skill;
               awayCtrl.skillDirX = fx;
               awayCtrl.skillDirZ = fz;
               awayCtrl.skillSide = 1;
               awayCtrl.facing = Math.atan2(fx, fz);
+
+              if (gTrickTier !== 'none') {
+                tricksterBurst.trigger(awayCtrl.x, awayCtrl.z, gTrickTier === 'gold');
+                calloutPool.trigger(
+                  gTrickTier === 'gold' ? 'trickster_gold' : 'trickster_silver',
+                  awayCtrl.x,
+                  awayCtrl.z
+                );
+                for (const uDef of sim.userTeam) {
+                  if (uDef.role === 'GK') continue;
+                  if (Math.hypot(uDef.x - awayCtrl.x, uDef.z - awayCtrl.z) <= 2.4) {
+                    uDef.ankleBrokenTimer = 0.45;
+                  }
+                }
+              }
+
               if (gi.skill === 'rainbow') {
-                awayCtrl.skillMoveDuration = 0.54;
-                awayCtrl.skillMoveTimer = 0.54;
-                awayCtrl.skillDodgeTimer = 0.72;
+                const dur = 0.54 * durScale;
+                awayCtrl.skillMoveDuration = dur;
+                awayCtrl.skillMoveTimer = dur;
+                awayCtrl.skillDodgeTimer = 0.72 * durScale;
                 sim.rainbowProtectTimer = 0.5;
                 sim.ball.owner = null;
                 sim.ball.pickupCooldown = 0.1;
-                awayCtrl.pickupCooldown = 0.34;
+                awayCtrl.pickupCooldown = 0.34 * durScale;
                 sim.ball.vx = fx * 14.5;
                 sim.ball.vz = fz * 14.5;
                 sim.ball.vy = 8.8;
                 sim.ball.curveZ = 0;
+                sim.ball.dipAccel = 0;
                 sim.ball.lastTouchIsUser = false;
                 sim.ball.lastTouchName = awayCtrl.name;
                 sim.awayLockedReceiverId = awayCtrl.id;
                 sim.awayPassTargetLockTimer = 0.72;
                 awayCtrl.rig.kickTimer = 0.25;
               } else if (gi.skill === 'elastico') {
-                awayCtrl.skillMoveDuration = 0.44;
-                awayCtrl.skillMoveTimer = 0.44;
-                awayCtrl.skillDodgeTimer = 0.65;
-                awayCtrl.vx = fx * 8 - fz * 15;
-                awayCtrl.vz = fz * 8 + fx * 15;
+                const dur = 0.44 * durScale;
+                const boost = gTrickTier === 'gold' ? 1.28 : gTrickTier === 'silver' ? 1.18 : 1.0;
+                awayCtrl.skillMoveDuration = dur;
+                awayCtrl.skillMoveTimer = dur;
+                awayCtrl.skillDodgeTimer = 0.65 * durScale;
+                awayCtrl.vx = (fx * 8 - fz * 15) * boost;
+                awayCtrl.vz = (fz * 8 + fx * 15) * boost;
               } else {
-                awayCtrl.skillMoveDuration = 0.55;
-                awayCtrl.skillMoveTimer = 0.55;
-                awayCtrl.rouletteTimer = 0.55;
-                awayCtrl.skillDodgeTimer = 0.7;
+                const dur = 0.55 * durScale;
+                awayCtrl.skillMoveDuration = dur;
+                awayCtrl.skillMoveTimer = dur;
+                awayCtrl.rouletteTimer = dur;
+                awayCtrl.skillDodgeTimer = 0.7 * durScale;
               }
             }
           }
@@ -3333,13 +4114,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 }
               });
 
-              const passSpd = isCross ? 30 : THREE.MathUtils.lerp(isThrough ? 30 : 27, isThrough ? 54 : 48, normCh);
+              let passSpd = isCross ? 30 : THREE.MathUtils.lerp(isThrough ? 30 : 27, isThrough ? 54 : 48, normCh);
+              const gIncTier = isThrough ? getPlayStyleTier(awayCtrl.playStyles, 'incisive_pass') : 'none';
+              if (gIncTier !== 'none') {
+                passSpd *= gIncTier === 'gold' ? 1.28 : 1.22;
+              }
               let dirX = aimX;
               let dirZ = aimZ;
               if (bestTgt) {
                 const targetP = bestTgt as SimPlayer;
-                const dx = targetP.x - sim.ball.x;
-                const dz = targetP.z - sim.ball.z;
+                const leadMul = gIncTier !== 'none' ? 0.65 : 0.25;
+                const dx = targetP.x + targetP.vx * leadMul - sim.ball.x;
+                const dz = targetP.z + targetP.vz * leadMul - sim.ball.z;
                 const dd = Math.max(0.5, Math.hypot(dx, dz));
                 dirX = dx / dd;
                 dirZ = dz / dd;
@@ -3351,6 +4137,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               sim.ball.vz = dirZ * passSpd;
               sim.ball.vy = isCross ? 9.0 + normCh * 3.5 : isThrough ? 2.0 + normCh * 2.0 : 0.35;
               sim.ball.curveZ = 0;
+              sim.ball.dipAccel = 0;
+              if (gIncTier !== 'none') {
+                sim.ball.trailMode = 'cyan';
+                sim.powerTrailTimer = 1.15;
+                calloutPool.trigger('incisive', awayCtrl.x, awayCtrl.z);
+              } else {
+                sim.ball.trailMode = 'fire';
+              }
               sim.ball.lastTouchIsUser = false;
               sim.ball.lastTouchName = awayCtrl.name;
               awayCtrl.facing = Math.atan2(dirX, dirZ);
@@ -3377,15 +4171,32 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               let pwr = gi.shotType === 'power' ? baseP * 1.6 : baseP;
               let vy = gi.shotType === 'power' ? 1.1 : gi.shotType === 'chip' ? 10.5 : 2.8 + ch * 3.5;
               let curveZ = 0;
+              let dipAccel = 0;
+              const gPsTier = getPlayStyleTier(awayCtrl.playStyles, 'power_shot');
               if (gi.shotType === 'power') {
+                sim.ball.trailMode = 'fire';
                 sim.powerTrailTimer = 1.35;
               } else if (gi.shotType === 'finesse') {
                 const farSign = awayCtrl.z >= 0 ? -1 : 1;
-                curveZ = farSign * (19 + ch * 9);
-                cornerZ = farSign * GOAL_HALF_WIDTH * 0.6;
-                pwr *= 0.96;
+                const gFinTier = getPlayStyleTier(awayCtrl.playStyles, 'finesse_expert');
+                const finCurveBoost = gFinTier === 'gold' ? 1.45 : gFinTier === 'silver' ? 1.28 : 1.0;
+                const finPowerMult = gFinTier === 'gold' ? 1.04 : gFinTier === 'silver' ? 1.0 : 0.96;
+                curveZ = farSign * (19 + ch * 9) * finCurveBoost;
+                cornerZ = farSign * GOAL_HALF_WIDTH * (gFinTier !== 'none' ? 0.52 : 0.6);
+                pwr *= finPowerMult;
+                if (gFinTier !== 'none') {
+                  calloutPool.trigger('finesse_expert', awayCtrl.x, awayCtrl.z);
+                }
               } else if (gi.shotType === 'chip') {
                 pwr = Math.max(13, baseP * 0.52);
+              }
+              if (gPsTier !== 'none' && (ch >= 0.75 || gi.shotType === 'power') && gi.shotType !== 'chip') {
+                pwr *= gPsTier === 'gold' ? 1.34 : 1.28;
+                vy = Math.max(vy, 3.6 + ch * 1.3);
+                dipAccel = gPsTier === 'gold' ? 14.5 : 12.0;
+                sim.ball.trailMode = 'fire';
+                sim.powerTrailTimer = 1.45;
+                calloutPool.trigger('power_shot', awayCtrl.x, awayCtrl.z);
               }
               const dx = targetX - sim.ball.x;
               const dz = cornerZ - sim.ball.z;
@@ -3397,6 +4208,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               sim.ball.vz = (dz / dist) * pwr;
               sim.ball.vy = vy;
               sim.ball.curveZ = curveZ;
+              sim.ball.dipAccel = dipAccel;
+              sim.ball.shotId += 1;
+              sim.ball.shotModifier = gi.shotType;
+              sim.ball.shotIsVolley = isAir;
+              sim.ball.shotOriginX = sim.ball.x;
+              sim.ball.shotHasFinesseExpert =
+                gi.shotType === 'finesse' && getPlayStyleTier(awayCtrl.playStyles, 'finesse_expert') !== 'none';
+              sim.ball.shotHasPowerShot =
+                gPsTier !== 'none' && (ch >= 0.75 || gi.shotType === 'power') && gi.shotType !== 'chip';
               sim.ball.lastTouchIsUser = false;
               sim.ball.lastTouchName = awayCtrl.name;
               awayCtrl.facing = Math.atan2(dx, dz);
@@ -3406,9 +4226,39 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           }
         }
 
-        // Update all 11 Away players
+        // Update all 11 Away players (online Host)
         const awayHasBall = sim.ball.owner ? !sim.ball.owner.isUser : !sim.ball.lastTouchIsUser;
-        const pressChaserIdx = findClosestIndex(sim.oppTeam, sim.ball.x, sim.ball.z, sim.awayControlledIndex, true);
+        if (awayHasBall) {
+          const oppCarrierIdx =
+            sim.ball.owner && !sim.ball.owner.isUser
+              ? sim.oppTeam.indexOf(sim.ball.owner)
+              : sim.awayControlledIndex;
+          computeTeamOffenseTargets(
+            sim.oppTeam,
+            sim.userTeam,
+            -1,
+            oppCarrierIdx,
+            oppAiTargetsX,
+            oppAiTargetsZ,
+            oppAiSprint,
+            aiMetaOut,
+            false
+          );
+        } else {
+          computeTeamDefenseTargets(
+            sim.oppTeam,
+            sim.userTeam,
+            -1,
+            sim.awayControlledIndex,
+            gi.press,
+            oppAiTargetsX,
+            oppAiTargetsZ,
+            oppAiSprint,
+            aiMetaOut,
+            false
+          );
+        }
+
         sim.oppTeam.forEach((opp, idx) => {
           if (opp.role === 'GK') {
             updateGoalkeeperAI(opp, false);
@@ -3428,10 +4278,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             const hasIn = Math.hypot(gi.moveX, gi.moveZ) > 0.05;
             opp.stamina = Math.max(15, opp.stamina - (hasIn ? 1.1 : 0.3) * dt);
 
-            if (opp.skillMoveTimer > 0) {
+            if (opp.ankleBrokenTimer > 0) {
+              const freezeDamp = Math.pow(0.002, dt);
+              opp.vx *= freezeDamp;
+              opp.vz *= freezeDamp;
+            } else if (opp.skillMoveTimer > 0) {
               opp.skillMoveTimer = Math.max(0, opp.skillMoveTimer - dt);
-              opp.vx = opp.skillDirX * baseSpd * 1.4;
-              opp.vz = opp.skillDirZ * baseSpd * 1.4;
+              const gTrickTier = getPlayStyleTier(opp.playStyles, 'trickster');
+              const gBoost = gTrickTier === 'gold' ? 1.28 : gTrickTier === 'silver' ? 1.18 : 1.0;
+              opp.vx = opp.skillDirX * baseSpd * 1.4 * gBoost;
+              opp.vz = opp.skillDirZ * baseSpd * 1.4 * gBoost;
               if (opp.skillMoveTimer <= 0) opp.skillMoveType = 'none';
             } else if (opp.tackleTimer > 0) {
               opp.tackleTimer -= dt;
@@ -3450,112 +4306,212 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             return;
           }
 
-          // Off-ball Away teammate positioning (attacking left -X)
-          let tx = opp.homeX;
-          let tz = opp.homeZ;
-          if (awayHasBall) {
-            if (opp.role === 'FWD') {
-              tx = Math.max(-44, Math.min(opp.homeX - 20, sim.ball.x - 12));
-              tz = opp.homeZ + Math.sin(performance.now() * 0.0015 + idx) * 3;
-            } else if (opp.role === 'MID') {
-              tx = THREE.MathUtils.clamp(sim.ball.x + (opp.homeX - 12) * 0.65, -36, 26);
-              tz = opp.homeZ;
-            } else {
-              tx = THREE.MathUtils.clamp(sim.ball.x + 18 + (opp.homeX - 32) * 0.5, -12, 42);
-              tz = opp.homeZ;
-            }
-          } else if (gi.press && idx === pressChaserIdx) {
-            tx = sim.ball.x;
-            tz = sim.ball.z;
-          } else {
-            tx = Math.min(44, Math.max(opp.homeX, sim.ball.x + 8));
-            tz = opp.homeZ * 0.8 + sim.ball.z * 0.2;
-          }
-
-          const dx = tx - opp.x;
-          const dz = tz - opp.z;
-          const dist = Math.hypot(dx, dz);
-          const aiSpd = 9.5 * stamF;
-          opp.stamina = Math.max(15, opp.stamina - 0.5 * dt);
-          if (dist > 0.8) {
-            opp.vx = (dx / dist) * aiSpd;
-            opp.vz = (dz / dist) * aiSpd;
-            opp.facing = Math.atan2(dx, dz);
-          } else {
-            opp.vx *= 0.85;
-            opp.vz *= 0.85;
-          }
+          const sprintRole = oppAiSprint[idx] === 1;
+          const aiSpd = (sprintRole ? 11.2 : 8.9) * stamF;
+          opp.stamina = Math.max(15, opp.stamina - (sprintRole ? 0.65 : 0.42) * dt);
+          smoothSteerAI(opp, oppAiTargetsX[idx], oppAiTargetsZ[idx], aiSpd, sim.ball.x, sim.ball.z, dt);
         });
       } else {
-        const chaserIdx = findClosestIndex(sim.oppTeam, sim.ball.x, sim.ball.z, -1, true);
-        sim.oppTeam.forEach((opp, idx) => {
+        // Offline Opponent AI: Tactical pressing, compact defensive line, and attacking runs/triangles
+        const oppHasBall = sim.ball.owner ? !sim.ball.owner.isUser : !sim.ball.lastTouchIsUser;
+        const oppCarrierIdx = sim.ball.owner && !sim.ball.owner.isUser ? sim.oppTeam.indexOf(sim.ball.owner) : -1;
+
+        if (oppHasBall) {
+          computeTeamOffenseTargets(
+            sim.oppTeam,
+            sim.userTeam,
+            -1,
+            oppCarrierIdx,
+            oppAiTargetsX,
+            oppAiTargetsZ,
+            oppAiSprint,
+            aiMetaOut,
+            false
+          );
+        } else {
+          computeTeamDefenseTargets(
+            sim.oppTeam,
+            sim.userTeam,
+            -1,
+            -1,
+            false,
+            oppAiTargetsX,
+            oppAiTargetsZ,
+            oppAiSprint,
+            aiMetaOut,
+            false
+          );
+        }
+
+        for (let idx = 0; idx < sim.oppTeam.length; idx++) {
+          const opp = sim.oppTeam[idx];
           if (opp.role === 'GK') {
             updateGoalkeeperAI(opp, false);
             opp.stamina = Math.max(40, opp.stamina - 0.14 * dt);
-            return;
+            continue;
           }
 
           const oppStaminaFactor = 0.8 + 0.2 * (opp.stamina / 100);
           const oppMoveRatio = Math.min(1.2, Math.hypot(opp.vx, opp.vz) / 10);
           opp.stamina = Math.max(15, opp.stamina - (0.45 + oppMoveRatio * 0.75) * dt);
 
-          // Opponent has possession -> dribble left & shoot at user goal!
+          // Opponent ball carrier -> shoot in range, pass to open runner/triangle under pressure, or dribble toward goal
           if (sim.ball.owner === opp) {
             if (modeRef.current === 'vs_attack') {
               sim.ball.owner = null;
               sim.ball.vx = -22;
               sim.ball.vz = (Math.random() - 0.5) * 14;
               queueVSATurnReset('CLEARED BY DEFENDER!', 0.85);
-              return;
+              continue;
             }
+
+            // Shoot when in dangerous range of user goal (-50)
+            if (opp.x < -25 && Math.random() < dt * 1.9) {
+              const aimCornerZ = opp.z >= 0 ? -GOAL_HALF_WIDTH * 0.55 : GOAL_HALF_WIDTH * 0.55;
+              const sdx = -50 - sim.ball.x;
+              const sdz = aimCornerZ - sim.ball.z;
+              const sd = Math.max(1, Math.hypot(sdx, sdz));
+              sim.ball.owner = null;
+              sim.ball.pickupCooldown = 0.3;
+              opp.pickupCooldown = 0.35;
+              sim.ball.vx = (sdx / sd) * 30;
+              sim.ball.vy = 3.9;
+              sim.ball.vz = (sdz / sd) * 30;
+              sim.ball.curveZ = 0;
+              sim.ball.dipAccel = 0;
+              sim.ball.shotId += 1;
+              sim.ball.shotModifier = 'normal';
+              sim.ball.shotIsVolley = false;
+              sim.ball.shotOriginX = sim.ball.x;
+              sim.ball.shotHasFinesseExpert = false;
+              sim.ball.shotHasPowerShot = false;
+              sim.ball.lastTouchIsUser = false;
+              sim.ball.lastTouchName = opp.name;
+              opp.facing = Math.atan2(sdx, sdz);
+              opp.rig.kickTimer = 0.25;
+              continue;
+            }
+
+            // Check nearest user defender closing in to decide whether to pass to an open teammate
+            let nearestUserDist = Infinity;
+            for (let u = 0; u < sim.userTeam.length; u++) {
+              const ud = Math.hypot(sim.userTeam[u].x - opp.x, sim.userTeam[u].z - opp.z);
+              if (ud < nearestUserDist) nearestUserDist = ud;
+            }
+
+            if (opp.aiPassCooldown <= 0 && (nearestUserDist < 5.0 || Math.random() < dt * 0.75)) {
+              let bestMate: SimPlayer | null = null;
+              let bestMateScore = -Infinity;
+              for (let m = 0; m < sim.oppTeam.length; m++) {
+                const mate = sim.oppTeam[m];
+                if (mate === opp || mate.role === 'GK') continue;
+                const mdx = mate.x - opp.x;
+                const mdz = mate.z - opp.z;
+                const md = Math.hypot(mdx, mdz);
+                if (md < 6 || md > 32) continue;
+                // Prefer progressive passes or clean outlets
+                const prog = -mdx * 0.65;
+                const openSpaceBonus = mate.x < opp.x - 4 ? 8 : 0;
+                const score = prog + openSpaceBonus - Math.abs(md - 15) * 0.2;
+                if (score > bestMateScore) {
+                  bestMateScore = score;
+                  bestMate = mate;
+                }
+              }
+
+              if (bestMate && (nearestUserDist < 5.0 || bestMate.x < opp.x - 6)) {
+                const leadX = bestMate.x + bestMate.vx * 0.28;
+                const leadZ = bestMate.z + bestMate.vz * 0.28;
+                const pdx = leadX - sim.ball.x;
+                const pdz = leadZ - sim.ball.z;
+                const pd = Math.max(1, Math.hypot(pdx, pdz));
+                const pSpeed = THREE.MathUtils.clamp(22 + pd * 0.55, 25, 39);
+                sim.ball.owner = null;
+                sim.ball.pickupCooldown = 0.06;
+                opp.pickupCooldown = 0.35;
+                opp.aiPassCooldown = 1.25;
+                sim.ball.vx = (pdx / pd) * pSpeed;
+                sim.ball.vz = (pdz / pd) * pSpeed;
+                sim.ball.vy = pd > 20 ? 2.4 : 0.45;
+                sim.ball.curveZ = 0;
+                sim.ball.lastTouchIsUser = false;
+                sim.ball.lastTouchName = opp.name;
+                opp.facing = Math.atan2(pdx, pdz);
+                opp.rig.kickTimer = 0.25;
+                continue;
+              }
+            }
+
             const goalDx = -50 - opp.x;
-            const goalDz = 0 - opp.z;
-            const gDist = Math.hypot(goalDx, goalDz);
-            const oppCarrySpeed = 10.5 * oppStaminaFactor;
+            const goalDz = 0 - opp.z * 0.55;
+            const gDist = Math.max(0.5, Math.hypot(goalDx, goalDz));
+            const oppCarrySpeed = 10.6 * oppStaminaFactor;
             opp.vx = (goalDx / gDist) * oppCarrySpeed;
             opp.vz = (goalDz / gDist) * oppCarrySpeed;
             opp.facing = Math.atan2(goalDx, goalDz);
+            continue;
+          }
 
-            if (opp.x < -26 && Math.random() < dt * 1.8) {
+          const isSprint = oppAiSprint[idx] === 1;
+          const oppSpeed = (isSprint ? 10.6 : 8.6) * oppStaminaFactor;
+          smoothSteerAI(opp, oppAiTargetsX[idx], oppAiTargetsZ[idx], oppSpeed, sim.ball.x, sim.ball.z, dt);
+        }
+      }
+
+      // 3b. Bruiser Physical Duel & Knockback Check (shoulder-to-shoulder / shielding / slide tackle)
+      for (let ui = 0; ui < sim.userTeam.length; ui++) {
+        const up = sim.userTeam[ui];
+        if (up.role === 'GK') continue;
+        for (let oi = 0; oi < sim.oppTeam.length; oi++) {
+          const op = sim.oppTeam[oi];
+          if (op.role === 'GK') continue;
+          const dx = op.x - up.x;
+          const dz = op.z - up.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 0.05 || d > 2.05) continue;
+
+          const uBrTier = getPlayStyleTier(up.playStyles, 'bruiser');
+          const uRange = up.tackleTimer > 0 ? 2.0 : 1.65;
+          if (
+            uBrTier !== 'none' &&
+            up.bruiserCd <= 0 &&
+            d <= uRange &&
+            (sim.ball.owner === up || sim.ball.owner === op || up.tackleTimer > 0)
+          ) {
+            const imp = 11.5 * (uBrTier === 'gold' ? 1.42 : 1.35);
+            op.vx += (dx / d) * imp;
+            op.vz += (dz / d) * imp;
+            op.switchMomentumTimer = 0.25;
+            if (sim.ball.owner === op) {
               sim.ball.owner = null;
-              sim.ball.pickupCooldown = 0.3;
-              sim.ball.vx = -29;
-              sim.ball.vy = 4.2;
-              sim.ball.vz = (Math.random() - 0.5) * 7;
-              sim.ball.lastTouchIsUser = false;
-              sim.ball.lastTouchName = opp.name;
-              opp.rig.kickTimer = 0.25;
+              op.pickupCooldown = 0.42;
             }
-            return;
+            up.bruiserCd = 0.85;
+            bruiserWave.trigger((up.x + op.x) * 0.5, (up.z + op.z) * 0.5, uBrTier === 'gold');
+            calloutPool.trigger('bruiser', up.x, up.z);
           }
 
-          // Defend or press ball
-          let tx = opp.homeX;
-          let tz = opp.homeZ;
-          if (idx === chaserIdx) {
-            tx = sim.ball.x;
-            tz = sim.ball.z;
-          } else if (opp.role === 'DEF') {
-            tx = Math.max(20, Math.min(44, sim.ball.x + 12 + (opp.homeX - 32) * 0.4));
-            tz = opp.homeZ * 0.72 + sim.ball.z * 0.28;
-          } else {
-            tx = Math.max(-25, Math.min(35, sim.ball.x + (opp.homeX - 8) * 0.55));
-            tz = opp.homeZ;
+          const oBrTier = getPlayStyleTier(op.playStyles, 'bruiser');
+          const oRange = op.tackleTimer > 0 ? 2.0 : 1.65;
+          if (
+            oBrTier !== 'none' &&
+            op.bruiserCd <= 0 &&
+            d <= oRange &&
+            (sim.ball.owner === op || sim.ball.owner === up || op.tackleTimer > 0)
+          ) {
+            const imp = 11.5 * (oBrTier === 'gold' ? 1.42 : 1.35);
+            up.vx -= (dx / d) * imp;
+            up.vz -= (dz / d) * imp;
+            up.switchMomentumTimer = 0.25;
+            if (sim.ball.owner === up) {
+              sim.ball.owner = null;
+              up.pickupCooldown = 0.42;
+            }
+            op.bruiserCd = 0.85;
+            bruiserWave.trigger((up.x + op.x) * 0.5, (up.z + op.z) * 0.5, oBrTier === 'gold');
+            calloutPool.trigger('bruiser', op.x, op.z);
           }
-
-          const dx = tx - opp.x;
-          const dz = tz - opp.z;
-          const dist = Math.hypot(dx, dz);
-          const oppSpeed = (idx === chaserIdx ? 9.6 : 8.4) * oppStaminaFactor;
-          if (dist > 0.8) {
-            opp.vx = (dx / dist) * oppSpeed;
-            opp.vz = (dz / dist) * oppSpeed;
-            opp.facing = Math.atan2(dx, dz);
-          } else {
-            opp.vx *= 0.85;
-            opp.vz *= 0.85;
-          }
-        });
+        }
       }
 
       // 4. Integrate Player Positions & Animate Articulated 3D Rigs (including 3D GK Dive)
@@ -3666,7 +4622,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           sim.ball.z = o.z + fwdZ * 1.05 + latZ * whip;
           sim.ball.y = 0.45;
         } else {
-          const dribbleDist = 1.05;
+          // Tighter high-speed knock-on dribble control for Accelerator / Rapid sprinters
+          const dribbleDist = o.rapidBurstTimer > 0 ? 0.94 : 1.05;
           sim.ball.x = o.x + Math.sin(o.facing) * dribbleDist;
           sim.ball.z = o.z + Math.cos(o.facing) * dribbleDist;
           sim.ball.y = 0.45;
@@ -3675,12 +4632,28 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         sim.ball.vz = o.vz;
         sim.ball.vy = 0;
 
-        // Check if defender tackles/steals from ball carrier (skipped during skill-move dodge invulnerability!)
+        // Check if defender tackles/steals from ball carrier (clean standing tackle within 1.6m, expanded cone for Anticipate, skipped during skill dodge!)
         const opponents = o.isUser ? sim.oppTeam : sim.userTeam;
         if (sim.ball.pickupCooldown <= 0 && o.rouletteTimer <= 0 && o.skillDodgeTimer <= 0) {
           for (const def of opponents) {
-            const d = Math.hypot(def.x - sim.ball.x, def.z - sim.ball.z);
-            if (d < (def.role === 'GK' ? 2.1 : 1.35)) {
+            if (def.standTackleCooldown > 0 || def.ankleBrokenTimer > 0) continue;
+            const toBallX = sim.ball.x - def.x;
+            const toBallZ = sim.ball.z - def.z;
+            const d = Math.hypot(toBallX, toBallZ);
+            const antTier = def.role !== 'GK' ? getPlayStyleTier(def.playStyles, 'anticipate') : 'none';
+            const inFrontCone =
+              d < 0.1 ||
+              ((toBallX / d) * Math.sin(def.facing) + (toBallZ / d) * Math.cos(def.facing)) >= 0.34;
+            const tackleReach =
+              def.role === 'GK'
+                ? 1.15
+                : antTier !== 'none' && inFrontCone
+                  ? 1.6 * (antTier === 'gold' ? 1.38 : 1.3)
+                  : 1.6;
+            if (d <= tackleReach) {
+              def.facing = Math.atan2(toBallX, toBallZ);
+              def.rig.kickTimer = 0.22;
+              def.standTackleCooldown = 0.65;
               if (!def.isUser && modeRef.current === 'vs_attack') {
                 sim.ball.owner = null;
                 sim.ball.pickupCooldown = 0.4;
@@ -3690,7 +4663,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 break;
               }
               sim.ball.owner = def;
+              sim.ball.dipAccel = 0;
               sim.ball.pickupCooldown = 0.35;
+              if (antTier !== 'none') {
+                // Anticipate keeps the ball cleanly glued to the defender's feet on steal
+                def.pickupCooldown = 0;
+                sim.ball.x = def.x + Math.sin(def.facing) * 1.02;
+                sim.ball.z = def.z + Math.cos(def.facing) * 1.02;
+                sim.ball.vx = def.vx;
+                sim.ball.vz = def.vz;
+                calloutPool.trigger('anticipate', def.x, def.z);
+              }
               sim.ball.lastTouchIsUser = def.isUser;
               sim.ball.lastTouchName = def.name;
               if (def.isUser && def.role !== 'GK') {
@@ -3717,14 +4700,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         const prevBallZ = sim.ball.z;
         sim.ball.x += sim.ball.vx * dt;
         sim.ball.z += sim.ball.vz * dt;
-        sim.ball.vz += sim.ball.curveZ * dt; // Finesse curve spin!
+        sim.ball.vz += sim.ball.curveZ * dt; // Finesse / Incisive curve spin!
         sim.ball.y += sim.ball.vy * dt;
 
         if (sim.ball.y > 0.45) {
-          sim.ball.vy -= 18 * dt;
+          sim.ball.vy -= (18 + sim.ball.dipAccel) * dt;
         }
         if (sim.ball.y <= 0.45) {
           sim.ball.y = 0.45;
+          sim.ball.dipAccel = 0;
           if (sim.ball.vy < -1.5) {
             sim.ball.vy *= -0.45;
           } else {
@@ -3750,7 +4734,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         // Check loose ball pickup or GK diving save (Catch vs Parry)
         if (sim.ball.pickupCooldown <= 0) {
           for (const p of pickupOrder) {
-            if (p.pickupCooldown > 0) continue;
+            if (p.pickupCooldown > 0 || p.ankleBrokenTimer > 0) continue;
             const isGK = p.role === 'GK';
             // Rainbow Flick protection: defenders cannot steal the ball midair over their heads
             if (sim.rainbowProtectTimer > 0 && !p.isUser && !isGK && sim.ball.y > 1.1) {
@@ -3761,12 +4745,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               continue;
             }
             const isLockedTarget = p.id === sim.lockedReceiverId;
+            const antTier = !isGK && sim.ball.lastTouchIsUser !== p.isUser
+              ? getPlayStyleTier(p.playStyles, 'anticipate')
+              : 'none';
             const reach = isGK
-              ? (p.diveTimer > 0 ? 2.65 : 2.15)
+              ? (p.diveTimer > 0 ? 1.15 : 1.02)
               : isLockedTarget
                 ? 1.1
-                : 1.45;
-            const maxReachY = isGK ? (p.diveTimer > 0 ? 3.1 : 2.55) : 2.4;
+                : antTier !== 'none'
+                  ? 1.45 * (antTier === 'gold' ? 1.38 : 1.3)
+                  : 1.45;
+            const maxReachY = isGK ? (p.diveTimer > 0 ? 2.25 : 1.95) : 2.4;
 
             const segT =
               segLenSq > 1e-6
@@ -3780,25 +4769,73 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             const closestBz = prevBallZ + segDz * segT;
             const d = Math.hypot(p.x - closestBx, p.z - closestBz);
 
-            if (d <= reach && sim.ball.y <= maxReachY) {
+            const gkInReach = isGK
+              ? d <= reach &&
+                sim.ball.y <= maxReachY &&
+                (sim.ball.y <= 1.35 ||
+                  (d / reach) * (d / reach) + ((sim.ball.y - 1.15) / 1.15) * ((sim.ball.y - 1.15) / 1.15) <= 1.15)
+              : d <= reach && sim.ball.y <= maxReachY;
+
+            if (gkInReach) {
               sim.crossTargetId = null;
+              sim.ball.dipAccel = 0;
               if (isGK) {
                 const shotSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
                 const forwardOut = p.isUser ? 1 : -1;
+                const defendedGoalX = p.isUser ? -50.2 : 50.2;
+                const shotDistFromGoal = Math.abs(defendedGoalX - sim.ball.shotOriginX);
+                const isHighVelocityOrTough =
+                  shotSpeed > 21 ||
+                  sim.ball.shotModifier === 'power' ||
+                  sim.ball.shotModifier === 'finesse' ||
+                  sim.ball.shotHasPowerShot ||
+                  sim.ball.shotHasFinesseExpert ||
+                  (sim.ball.shotIsVolley && shotDistFromGoal < 24) ||
+                  p.diveTimer > 0;
+                const shouldParry = isHighVelocityOrTough
+                  ? Math.random() < 0.72
+                  : Math.random() < 0.35;
 
-                // Parry powerful shots away into open play!
-                if (shotSpeed > 25.5) {
+                // Parry / deflect high-velocity, Finesse Expert, Power Shot, or close-range volleys (60%+ of saves)
+                if (shouldParry) {
                   sim.ball.owner = null;
-                  sim.ball.pickupCooldown = 0.25;
-                  sim.ball.vx = forwardOut * 14.5;
-                  sim.ball.vz = (sim.ball.z >= 0 ? 1 : -1) * (9 + Math.random() * 5);
-                  sim.ball.vy = 3.6;
+                  sim.ball.pickupCooldown = 0.16;
+                  p.pickupCooldown = 0.55;
                   sim.ball.curveZ = 0;
+                  sim.powerTrailTimer = 0;
+                  sim.ball.shotModifier = 'normal';
+                  sim.ball.shotIsVolley = false;
+                  sim.ball.shotHasFinesseExpert = false;
+                  sim.ball.shotHasPowerShot = false;
                   sim.ball.lastTouchIsUser = p.isUser;
                   sim.ball.lastTouchName = p.name;
+
                   if (!p.isUser && modeRef.current === 'vs_attack') {
+                    sim.ball.vx = forwardOut * 10.5;
+                    sim.ball.vz = (sim.ball.z >= 0 ? 1 : -1) * (6.5 + Math.random() * 4.5);
+                    sim.ball.vy = 2.6;
                     queueVSATurnReset('GK PARRY!', 0.85);
                   } else {
+                    const deflectWideForCorner =
+                      (p.diveTimer > 0 || Math.abs(sim.ball.z) > 1.8) &&
+                      Math.abs(sim.ball.z) > 1.4 &&
+                      Math.random() < 0.45;
+                    if (deflectWideForCorner) {
+                      const endlineLimit = PITCH_LENGTH / 2 - 1.2;
+                      const distToEndline = Math.max(0.45, endlineLimit - Math.abs(sim.ball.x));
+                      const backSpeed = Math.min(2.4, distToEndline / 0.55);
+                      const cornerSign = sim.ball.z >= 0 ? 1 : -1;
+                      const latNeeded = Math.max(1.6, GOAL_HALF_WIDTH + 1.1 - Math.abs(sim.ball.z));
+                      const tEnd = distToEndline / Math.max(0.5, backSpeed);
+                      sim.ball.vx = -forwardOut * backSpeed;
+                      sim.ball.vz = cornerSign * THREE.MathUtils.clamp((latNeeded / tEnd) * 1.18, 9.5, 16.0);
+                      sim.ball.vy = 2.4 + Math.random() * 1.4;
+                    } else {
+                      // Live rebound into the box for attackers to pounce!
+                      sim.ball.vx = forwardOut * (6.2 + Math.random() * 4.8);
+                      sim.ball.vz = (sim.ball.z >= 0 ? 1 : -1) * (3.8 + Math.random() * 5.0);
+                      sim.ball.vy = 2.1 + Math.random() * 1.5;
+                    }
                     setChanceBanner('GK PARRY!');
                     window.setTimeout(() => setChanceBanner(null), 950);
                   }
@@ -3806,6 +4843,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 }
 
                 // Catch the shot -> hold 1 second then distribute (or reset VSA)
+                sim.ball.shotModifier = 'normal';
+                sim.ball.shotIsVolley = false;
+                sim.ball.shotHasFinesseExpert = false;
+                sim.ball.shotHasPowerShot = false;
                 if (!p.isUser && modeRef.current === 'vs_attack') {
                   sim.ball.owner = null;
                   sim.ball.vx = -12;
@@ -3833,6 +4874,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 sim.ball.vz = (Math.random() - 0.5) * 12;
                 queueVSATurnReset('CLEARED BY DEFENDER!', 0.85);
                 break;
+              }
+
+              if (antTier !== 'none') {
+                calloutPool.trigger('anticipate', p.x, p.z);
               }
 
               // Snap the ball cleanly to the receiver's feet
@@ -3989,8 +5034,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         ballMeshSphere.rotation.x += sim.ball.vz * dt * 0.8;
       }
 
-      // Sync Power Shot Glowing Trail
+      // Sync Power Shot / Incisive Pass Glowing Trail (zero per-frame allocations)
       if (sim.powerTrailTimer > 0 && sim.ball.owner === null) {
+        if (sim.ball.trailMode !== activeTrailMode) {
+          activeTrailMode = sim.ball.trailMode;
+          auraMat.color.setHex(activeTrailMode === 'cyan' ? 0x67e8f9 : 0xfef08a);
+          const palette = activeTrailMode === 'cyan' ? cyanTrailColors : fireTrailColors;
+          for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
+            trailMats[i].color.copy(palette[i]);
+          }
+        }
         if (lastTrailTimer <= 0) {
           for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
             trailHistory[i].x = sim.ball.x;
@@ -4010,14 +5063,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         const fade = Math.min(1, sim.powerTrailTimer / 0.35);
         powerAuraMesh.visible = true;
         powerAuraMesh.position.set(sim.ball.x, sim.ball.y, sim.ball.z);
-        auraMat.opacity = 0.55 * fade;
+        auraMat.opacity = (activeTrailMode === 'cyan' ? 0.42 : 0.55) * fade;
 
         powerTrailGroup.visible = true;
         for (let i = 0; i < POWER_TRAIL_COUNT; i++) {
           const frac = 1 - i / POWER_TRAIL_COUNT;
           const pt = trailHistory[i];
           trailMeshes[i].position.set(pt.x, pt.y, pt.z);
-          trailMeshes[i].scale.setScalar(Math.max(0.2, frac * 1.05));
+          const sizeScalar = activeTrailMode === 'cyan' ? frac * 0.85 : frac * 1.05;
+          trailMeshes[i].scale.setScalar(Math.max(0.18, sizeScalar));
           trailMats[i].opacity = 0.72 * frac * fade;
         }
       } else {
@@ -4200,6 +5254,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       trailMats.forEach((m) => m.dispose());
       aimArrow.dispose();
       targetRing.dispose();
+      pressRing.dispose();
+      runArrowA.dispose();
+      runArrowB.dispose();
+      playStyleFxRef.current = {};
+      tricksterBurst.dispose();
+      bruiserWave.dispose();
+      speedLines.dispose();
+      calloutPool.dispose();
       stadium.dispose();
       envRT.dispose();
       renderer.dispose();
@@ -4517,6 +5579,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     sim.ball.vz = (dz / horizDist) * speed;
     sim.ball.vy = vy;
     sim.ball.curveZ = 0;
+    sim.ball.dipAccel = 0;
+    sim.ball.trailMode = 'fire';
     sim.ball.lastTouchIsUser = true;
     sim.ball.lastTouchName = passer.name;
     passer.facing = Math.atan2(dx, dz);
@@ -4654,6 +5718,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       sim.ball.vz = dirZ * passSpeed;
       sim.ball.vy = isCross ? 10.5 + normCharge * 3.0 : isThrough ? 4.2 : 1.4;
       sim.ball.curveZ = 0;
+      sim.ball.dipAccel = 0;
+      sim.ball.trailMode = 'fire';
       sim.ball.lastTouchIsUser = true;
       sim.ball.lastTouchName = gk.name;
       gk.facing = aimAngle;
@@ -4705,26 +5771,59 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     const tgt = findBestPassTarget(passer, aim.x, aim.z, isThrough, charge);
 
-    // Tap = crisp short ground pass, hold = driven/long pass (scales slightly with passer passing stat)
+    // Tap = crisp short ground pass, hold = driven/long pass (scales with passer passing stat + Incisive Pass PlayStyle)
     const passingFactor = 0.94 + ((passer.passing ?? 88) - 88) * 0.004;
     const minPassSpeed = (isThrough ? 30 : 27) * passingFactor;
     const maxPassSpeed = (isThrough ? 56 : 50) * passingFactor;
-    const passSpeed = THREE.MathUtils.lerp(minPassSpeed, maxPassSpeed, normCharge);
+    let passSpeed = THREE.MathUtils.lerp(minPassSpeed, maxPassSpeed, normCharge);
+    const incTier = isThrough ? getPlayStyleTier(passer.playStyles, 'incisive_pass') : 'none';
+    if (incTier !== 'none') {
+      passSpeed *= incTier === 'gold' ? 1.28 : 1.22;
+    }
 
     let dirX = aim.x;
     let dirZ = aim.z;
+    let incisiveCurveZ = 0;
     if (tgt) {
       const targetDist = Math.hypot(tgt.x - sim.ball.x, tgt.z - sim.ball.z);
       const travelTime = targetDist / passSpeed;
-      let leadX = tgt.x + tgt.vx * travelTime * 0.6;
-      let leadZ = tgt.z + tgt.vz * travelTime * 0.6;
+      const leadScale = incTier !== 'none' ? 0.85 : 0.6;
+      let leadX = tgt.x + tgt.vx * travelTime * leadScale;
+      let leadZ = tgt.z + tgt.vz * travelTime * leadScale;
       if (isThrough) {
-        const throughSpace = 3.5 + normCharge * 7.0;
+        const throughSpace = (3.5 + normCharge * 7.0) * (incTier === 'gold' ? 1.45 : incTier === 'silver' ? 1.35 : 1.0);
         leadX += aim.x * throughSpace;
         leadZ += aim.z * throughSpace * 0.7;
       }
       leadX = THREE.MathUtils.clamp(leadX, -PITCH_LENGTH / 2 + 1.5, PITCH_LENGTH / 2 - 1.5);
       leadZ = THREE.MathUtils.clamp(leadZ, -PITCH_WIDTH / 2 + 1.5, PITCH_WIDTH / 2 - 1.5);
+
+      // Incisive Pass: subtle curve bending away from the closest defender blocking the pass lane
+      if (incTier !== 'none') {
+        const ldx = leadX - sim.ball.x;
+        const ldz = leadZ - sim.ball.z;
+        const lLen = Math.max(1, Math.hypot(ldx, ldz));
+        const lux = ldx / lLen;
+        const luz = ldz / lLen;
+        let blockingDef: SimPlayer | null = null;
+        let minLaneOffset = 5.5;
+        for (const def of sim.oppTeam) {
+          if (def.role === 'GK') continue;
+          const proj = (def.x - sim.ball.x) * lux + (def.z - sim.ball.z) * luz;
+          if (proj < 2.0 || proj > lLen * 0.92) continue;
+          const perp = Math.abs((def.x - sim.ball.x) * -luz + (def.z - sim.ball.z) * lux);
+          if (perp < minLaneOffset) {
+            minLaneOffset = perp;
+            blockingDef = def;
+          }
+        }
+        if (blockingDef) {
+          const awaySign = blockingDef.z <= (sim.ball.z + leadZ) * 0.5 ? 1 : -1;
+          incisiveCurveZ = awaySign * (incTier === 'gold' ? 11.5 : 9.0);
+          leadZ = THREE.MathUtils.clamp(leadZ - awaySign * 1.45, -PITCH_WIDTH / 2 + 1.5, PITCH_WIDTH / 2 - 1.5);
+        }
+      }
+
       const dx = leadX - sim.ball.x;
       const dz = leadZ - sim.ball.z;
       const dist = Math.max(0.5, Math.hypot(dx, dz));
@@ -4742,7 +5841,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     sim.ball.vy = tgt
       ? (isThrough ? 2.0 + normCharge * 2.2 : 0.3 + normCharge * 0.6)
       : (isThrough ? 1.4 + normCharge * 1.4 : 0.18);
-    sim.ball.curveZ = 0;
+    sim.ball.curveZ = incisiveCurveZ;
+    sim.ball.dipAccel = 0;
+    if (incTier !== 'none') {
+      sim.ball.trailMode = 'cyan';
+      sim.powerTrailTimer = 1.15;
+      playStyleFxRef.current.triggerCallout?.('incisive', passer.x, passer.z);
+    } else {
+      sim.ball.trailMode = 'fire';
+    }
     sim.ball.lastTouchIsUser = true;
     sim.ball.lastTouchName = passer.name;
     passer.facing = Math.atan2(dirX, dirZ);
@@ -4768,7 +5875,12 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     if (pausedRef.current || endedRef.current) return;
     if (isOnlineGuest) {
       if (sim.skillCooldown <= 0) {
-        sim.skillCooldown = 1.5;
+        const guestActor = sim.oppTeam[sim.awayControlledIndex];
+        const gTrick = getPlayStyleTier(guestActor?.playStyles, 'trickster');
+        const cd = gTrick === 'gold' ? 0.525 : gTrick === 'silver' ? 0.75 : 1.5;
+        sim.skillCooldown = cd;
+        sim.skillCooldownMax = cd;
+        skillCooldownMaxRef.current = cd;
         emitGuestAction({ skill: type, triggerSkill: true });
       }
       return;
@@ -4815,26 +5927,49 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       openSide = defLatDot >= 0 ? 1 : -1;
     }
 
-    sim.skillCooldown = 1.5;
+    const tricksterTier = getPlayStyleTier(p.playStyles, 'trickster');
+    const durScale = tricksterTier === 'gold' ? 0.55 : tricksterTier === 'silver' ? 0.65 : 1.0;
+    const skillCd = tricksterTier === 'gold' ? 0.525 : tricksterTier === 'silver' ? 0.75 : 1.5;
+
+    sim.skillCooldown = skillCd;
+    sim.skillCooldownMax = skillCd;
+    skillCooldownMaxRef.current = skillCd;
     p.skillMoveType = type;
     p.skillDirX = dirX;
     p.skillDirZ = dirZ;
     p.skillSide = openSide;
     p.facing = Math.atan2(dirX, dirZ);
 
+    if (tricksterTier !== 'none') {
+      playStyleFxRef.current.triggerTrickster?.(p.x, p.z, tricksterTier === 'gold');
+      playStyleFxRef.current.triggerCallout?.(
+        tricksterTier === 'gold' ? 'trickster_gold' : 'trickster_silver',
+        p.x,
+        p.z
+      );
+      for (const def of sim.oppTeam) {
+        if (def.role === 'GK') continue;
+        if (Math.hypot(def.x - p.x, def.z - p.z) <= 2.4) {
+          def.ankleBrokenTimer = 0.45;
+        }
+      }
+    }
+
     if (type === 'rainbow') {
-      p.skillMoveDuration = 0.54;
-      p.skillMoveTimer = 0.54;
-      p.skillDodgeTimer = 0.72;
+      const dur = 0.54 * durScale;
+      p.skillMoveDuration = dur;
+      p.skillMoveTimer = dur;
+      p.skillDodgeTimer = 0.72 * durScale;
       sim.rainbowProtectTimer = 0.5;
       // Flick ball upward in a high vy arc over the nearest defender while sprinting forward
       sim.ball.owner = null;
       sim.ball.pickupCooldown = 0.1;
-      p.pickupCooldown = 0.34;
+      p.pickupCooldown = 0.34 * durScale;
       sim.ball.vx = dirX * 14.5;
       sim.ball.vz = dirZ * 14.5;
       sim.ball.vy = 8.8;
       sim.ball.curveZ = 0;
+      sim.ball.dipAccel = 0;
       sim.ball.lastTouchIsUser = true;
       sim.ball.lastTouchName = p.name;
       sim.lockedReceiverId = p.id;
@@ -4843,19 +5978,22 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       setChanceBanner('RAINBOW FLICK!');
       window.setTimeout(() => setChanceBanner(null), 850);
     } else if (type === 'elastico') {
-      p.skillMoveDuration = 0.44;
-      p.skillMoveTimer = 0.44;
-      p.skillDodgeTimer = 0.65;
-      p.vx = dirX * 8 + latX * openSide * 15;
-      p.vz = dirZ * 8 + latZ * openSide * 15;
+      const dur = 0.44 * durScale;
+      const burst = tricksterTier === 'gold' ? 1.28 : tricksterTier === 'silver' ? 1.18 : 1.0;
+      p.skillMoveDuration = dur;
+      p.skillMoveTimer = dur;
+      p.skillDodgeTimer = 0.65 * durScale;
+      p.vx = (dirX * 8 + latX * openSide * 15) * burst;
+      p.vz = (dirZ * 8 + latZ * openSide * 15) * burst;
       setChanceBanner('ELASTICO!');
       window.setTimeout(() => setChanceBanner(null), 850);
     } else {
       // Roulette: 360° mesh spin with tight circular ball orbit around defender
-      p.skillMoveDuration = 0.55;
-      p.skillMoveTimer = 0.55;
-      p.rouletteTimer = 0.55;
-      p.skillDodgeTimer = 0.7;
+      const dur = 0.55 * durScale;
+      p.skillMoveDuration = dur;
+      p.skillMoveTimer = dur;
+      p.rouletteTimer = dur;
+      p.skillDodgeTimer = 0.7 * durScale;
       setChanceBanner('ROULETTE!');
       window.setTimeout(() => setChanceBanner(null), 850);
     }
@@ -4897,29 +6035,39 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       ? (isHeader ? 1.5 + charge * 2.0 : 2.6 + charge * 2.8)
       : 2.6 + charge * 3.8;
     let curveZ = 0;
+    let dipAccel = 0;
 
     if (modifier === 'finesse') {
-      // Continuous lateral Magnus curve bending toward the far post
+      // Continuous lateral Magnus curve bending toward the far post (boosted by Finesse Expert PlayStyle)
+      const finesseTier = getPlayStyleTier(shooter.playStyles, 'finesse_expert');
+      const finesseCurveBoost = finesseTier === 'gold' ? 1.45 : finesseTier === 'silver' ? 1.28 : 1.0;
+      const finesseSpeedMult = finesseTier === 'gold' ? 1.04 : finesseTier === 'silver' ? 1.0 : 0.96;
       const farPostSign = shooter.z >= 0 ? -1 : 1;
-      const farPostZ = farPostSign * GOAL_HALF_WIDTH * 0.8;
+      const farPostZ = farPostSign * GOAL_HALF_WIDTH * (finesseTier !== 'none' ? 0.84 : 0.8);
       const distToGoal = Math.max(4, Math.hypot(targetX - sim.ball.x, farPostZ - sim.ball.z));
-      const finesseCurve = farPostSign * (19 + charge * 9);
+      const finesseCurve = farPostSign * (19 + charge * 9) * finesseCurveBoost;
       const estFlightT = distToGoal / Math.max(18, power * 0.95);
       // Pre-aim slightly inside/wide so continuous Magnus acceleration curls inside the far post
       cornerZ = THREE.MathUtils.clamp(
         farPostZ - 0.5 * finesseCurve * estFlightT * estFlightT * 0.72,
-        -GOAL_HALF_WIDTH * 1.65,
-        GOAL_HALF_WIDTH * 1.65
+        -GOAL_HALF_WIDTH * 1.75,
+        GOAL_HALF_WIDTH * 1.75
       );
       curveZ = finesseCurve;
-      power *= 0.96;
-      vy = isAirborneFinish ? vy : 3.2 + charge * 3.4;
-      setChanceBanner('FINESSE SHOT!');
+      power *= finesseSpeedMult;
+      vy = isAirborneFinish ? vy : (finesseTier !== 'none' ? 3.45 : 3.2) + charge * 3.4;
+      if (finesseTier !== 'none') {
+        playStyleFxRef.current.triggerCallout?.('finesse_expert', shooter.x, shooter.z);
+        setChanceBanner(finesseTier === 'gold' ? 'FINESSE EXPERT+!' : 'FINESSE EXPERT!');
+      } else {
+        setChanceBanner('FINESSE SHOT!');
+      }
       window.setTimeout(() => setChanceBanner(null), 900);
     } else if (modifier === 'power') {
       // 1.6x high-velocity flat shot with glowing trail
       power = basePower * 1.6;
       vy = 0.95 + charge * 1.15;
+      sim.ball.trailMode = 'fire';
       sim.powerTrailTimer = 1.35;
       setChanceBanner('POWER SHOT!');
       window.setTimeout(() => setChanceBanner(null), 950);
@@ -4940,6 +6088,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       window.setTimeout(() => setChanceBanner(null), 900);
     }
 
+    // Power Shot PlayStyle (+28% / +34% velocity dipped rocket with fiery gold/orange ball trail when charge >= 75%)
+    const psTier = getPlayStyleTier(shooter.playStyles, 'power_shot');
+    if (psTier !== 'none' && (charge >= 0.75 || modifier === 'power') && modifier !== 'chip') {
+      power *= psTier === 'gold' ? 1.34 : 1.28;
+      vy = Math.max(vy, 3.6 + charge * 1.35);
+      dipAccel = psTier === 'gold' ? 14.5 : 12.0;
+      sim.ball.trailMode = 'fire';
+      sim.powerTrailTimer = 1.45;
+      playStyleFxRef.current.triggerCallout?.('power_shot', shooter.x, shooter.z);
+    }
+
     const dx = targetX - sim.ball.x;
     const dz = cornerZ - sim.ball.z;
     const dist = Math.max(1, Math.hypot(dx, dz));
@@ -4954,6 +6113,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     sim.ball.vz = (dz / dist) * power;
     sim.ball.vy = vy;
     sim.ball.curveZ = curveZ;
+    sim.ball.dipAccel = dipAccel;
+    sim.ball.shotId += 1;
+    sim.ball.shotModifier = modifier;
+    sim.ball.shotIsVolley = isAirborneFinish;
+    sim.ball.shotOriginX = sim.ball.x;
+    sim.ball.shotHasFinesseExpert =
+      modifier === 'finesse' && getPlayStyleTier(shooter.playStyles, 'finesse_expert') !== 'none';
+    sim.ball.shotHasPowerShot =
+      psTier !== 'none' && (charge >= 0.75 || modifier === 'power') && modifier !== 'chip';
     sim.ball.lastTouchIsUser = true;
     sim.ball.lastTouchName = shooter.name;
     shooter.facing = Math.atan2(dx, dz);
@@ -5239,6 +6407,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       passing: benchPlayer.passing,
       stamina: 100,
       subbedIn: true,
+      playStyles: benchPlayer.playStyles,
     };
 
     nextBench[benchIdx] = {
@@ -5252,6 +6421,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       passing: pitchPlayer.passing,
       stamina: pitchPlayer.stamina,
       subbedOff: true,
+      playStyles: pitchPlayer.playStyles,
     };
 
     setHalftimePitch(nextPitch);
@@ -5296,8 +6466,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       p.pace = slotData.pace;
       p.shooting = slotData.shooting;
       p.passing = slotData.passing;
+      p.playStyles = slotData.playStyles ?? getPlayerPlayStyles({ shortName: slotData.name, position: slotData.position, role: slotData.role, ovr: slotData.ovr, pace: slotData.pace, shooting: slotData.shooting, passing: slotData.passing });
       p.stamina = slotData.subbedIn ? 100 : Math.min(100, p.stamina + 8);
       p.isSubbedIn = slotData.subbedIn;
+      p.ankleBrokenTimer = 0;
+      p.rapidBurstTimer = 0;
+      p.rapidWasSprinting = false;
+      p.bruiserCd = 0;
       if (changed) {
         updatePlayerRigNameTag(p.rig, p.name, p.ovr, true, p.role === 'GK');
       }
@@ -5339,8 +6514,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       opp.pace = candidate.pace;
       opp.shooting = candidate.shooting;
       opp.passing = candidate.passing;
+      opp.playStyles = getPlayerPlayStyles({ shortName: candidate.name, position: opp.positionLabel, role: candidate.role, ovr: candidate.ovr, pace: candidate.pace, shooting: candidate.shooting, passing: candidate.passing });
       opp.stamina = 100;
       opp.isSubbedIn = true;
+      opp.ankleBrokenTimer = 0;
+      opp.rapidBurstTimer = 0;
+      opp.rapidWasSprinting = false;
+      opp.bruiserCd = 0;
       updatePlayerRigNameTag(opp.rig, opp.name, opp.ovr, false, false);
       aiSubNames.push(candidate.name);
     });
@@ -5871,7 +7051,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                     strokeWidth="4"
                     strokeLinecap="round"
                     strokeDasharray={2 * Math.PI * 33}
-                    strokeDashoffset={2 * Math.PI * 33 * (1 - skillCooldownHud / 1.5)}
+                    strokeDashoffset={
+                      2 * Math.PI * 33 * (1 - skillCooldownHud / Math.max(0.25, skillCooldownMaxRef.current))
+                    }
                   />
                 )}
               </svg>
@@ -6466,9 +7648,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       {/* Post Match Summary Modal */}
       {matchState === 'ended' && matchResult && (
         <div className="absolute inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
-          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-7 max-w-md w-full text-center flex flex-col items-center shadow-2xl">
+          <div className="bg-[#0b1120] border border-amber-500/50 rounded-3xl p-6 sm:p-7 max-w-md w-full text-center flex flex-col items-center shadow-2xl">
             <Trophy
-              className={`w-14 h-14 mb-3 ${matchResult.won ? 'text-amber-400' : 'text-slate-400'}`}
+              className={`w-12 h-12 mb-2.5 ${matchResult.won ? 'text-amber-400' : 'text-slate-400'}`}
             />
             <h2
               className={`text-2xl font-black uppercase tracking-wider ${
@@ -6488,13 +7670,66 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 Opponent disconnected for 15s — Full {isOnlineVsa ? 'VSA' : 'H2H'} Rewards Awarded!
               </p>
             )}
-            <div className="my-4 text-4xl font-black font-mono tracking-widest text-white bg-slate-950 px-8 py-3 rounded-2xl border border-slate-800">
+            <div className="my-3.5 text-4xl font-black font-mono tracking-widest text-white bg-slate-950 px-8 py-2.5 rounded-2xl border border-slate-800">
               {matchResult.userScore} - {matchResult.oppScore}
             </div>
-            <p className="text-xs text-slate-300 mb-6">
-              {matchResult.won
-                ? 'Earned +50,000 Coins, +500 Shards, +100 Rank-Up Pts & +15,000 Fans!'
-                : 'Earned +15,000 Coins, +150 Shards & +25 Rank-Up Pts!'}
+
+            {rewardSummary && (
+              <div className="w-full space-y-2.5 mb-4">
+                {/* Promotion Celebration Banner */}
+                {rewardSummary.ppEarned > 0 && (
+                  <div className="w-full rounded-2xl bg-gradient-to-r from-yellow-500/25 via-amber-500/20 to-cyan-500/20 border border-yellow-300/80 px-4 py-2.5 shadow-[0_0_24px_rgba(250,204,21,0.35)]">
+                    <p className="text-xs font-black uppercase tracking-wider text-yellow-200">
+                      DIVISION PROMOTED! +{rewardSummary.ppEarned} PlayStyle Points ⚡
+                    </p>
+                    <p className="text-[10px] text-amber-100/90 font-semibold mt-0.5">
+                      {rewardSummary.tierBeforeName} → {rewardSummary.tierAfterName} (Total ⚡ {rewardSummary.newTotalPp.toLocaleString()} PP)
+                    </p>
+                  </div>
+                )}
+
+                {/* Star Delta & Division Rank Card */}
+                <div className="w-full rounded-2xl bg-slate-950/85 border border-slate-800 px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="text-left">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                      {rewardSummary.mode === 'vs_attack' ? 'VS Attack Rank' : 'Head-to-Head Rank'}
+                    </span>
+                    <span className="font-black text-white">
+                      {rewardSummary.tierAfterFormatted}
+                    </span>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-black font-mono text-xs border ${
+                        rewardSummary.starDelta > 0
+                          ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                          : rewardSummary.starDelta < 0
+                            ? 'bg-red-500/20 border-red-400/50 text-red-200'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {rewardSummary.starDelta > 0
+                        ? `+${rewardSummary.starDelta} ⭐`
+                        : rewardSummary.starDelta < 0
+                          ? `${rewardSummary.starDelta} ⭐`
+                          : '0 ⭐ Draw'}
+                    </span>
+                    {rewardSummary.bonusStreakStar && (
+                      <span className="block text-[9px] font-black text-orange-300 mt-0.5">
+                        3-Win Streak Bonus!
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <p className="text-xs text-slate-300 mb-5">
+              {rewardSummary
+                ? `Earned +${rewardSummary.coinsEarned.toLocaleString()} Coins, +${rewardSummary.shardsEarned} Shards & +${rewardSummary.rankUpEarned} Rank-Up Pts!`
+                : matchResult.won
+                  ? 'Earned +50,000 Coins, +500 Shards & +100 Rank-Up Pts!'
+                  : 'Earned +15,000 Coins, +150 Shards & +25 Rank-Up Pts!'}
             </p>
             <button
               onClick={onExit}

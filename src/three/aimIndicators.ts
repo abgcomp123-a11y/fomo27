@@ -247,3 +247,164 @@ export function createTargetTeammateRing(): TargetRingHandle {
     },
   };
 }
+
+export interface PressRingHandle {
+  group: THREE.Group;
+  update: (visible: boolean, x: number, z: number, elapsed: number) => void;
+  dispose: () => void;
+}
+
+export function createPressRing(): PressRingHandle {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: 0x84cc16,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  disposables.push(outerMat, innerMat);
+
+  const outerGeo = new THREE.RingGeometry(0.86, 1.16, 28);
+  outerGeo.rotateX(-Math.PI / 2);
+  const outerRing = new THREE.Mesh(outerGeo, outerMat);
+  outerRing.renderOrder = 6;
+  group.add(outerRing);
+  disposables.push(outerGeo);
+
+  const innerGeo = new THREE.RingGeometry(0.56, 0.72, 24);
+  innerGeo.rotateX(-Math.PI / 2);
+  const innerRing = new THREE.Mesh(innerGeo, innerMat);
+  innerRing.position.y = 0.002;
+  innerRing.renderOrder = 6;
+  group.add(innerRing);
+  disposables.push(innerGeo);
+
+  group.position.y = 0.042;
+  group.visible = false;
+
+  const update = (visible: boolean, x: number, z: number, elapsed: number) => {
+    group.visible = visible;
+    if (!visible) return;
+    group.position.set(x, 0.042, z);
+    const pulse = 1 + Math.sin(elapsed * 9.5) * 0.08;
+    group.scale.set(pulse, 1, pulse);
+    group.rotation.y = elapsed * 2.4;
+    outerMat.opacity = 0.62 + Math.sin(elapsed * 9.5) * 0.16;
+    innerMat.opacity = 0.42 + Math.sin(elapsed * 9.5) * 0.14;
+  };
+
+  return {
+    group,
+    update,
+    dispose: () => {
+      disposables.forEach((d) => d.dispose());
+    },
+  };
+}
+
+export interface RunArrowHandle {
+  group: THREE.Group;
+  update: (visible: boolean, x: number, z: number, angle: number, elapsed: number, phaseOffset?: number) => void;
+  dispose: () => void;
+}
+
+export function createRunArrow(): RunArrowHandle {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const arrowMat = new THREE.MeshBasicMaterial({
+    color: 0x22c55e,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const pulseMat = new THREE.MeshBasicMaterial({
+    color: 0x86efac,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  disposables.push(arrowMat, pulseMat);
+
+  // Subtle under-boot arc ring
+  const arcGeo = new THREE.RingGeometry(0.68, 0.88, 24);
+  arcGeo.rotateX(-Math.PI / 2);
+  const arcMesh = new THREE.Mesh(arcGeo, pulseMat);
+  arcMesh.renderOrder = 6;
+  group.add(arcMesh);
+  disposables.push(arcGeo);
+
+  // Forward green chevron pointing along +Z
+  const chevronShape = new THREE.Shape();
+  chevronShape.moveTo(0, 0.72);
+  chevronShape.lineTo(0.55, -0.08);
+  chevronShape.lineTo(0.28, -0.14);
+  chevronShape.lineTo(0, 0.24);
+  chevronShape.lineTo(-0.28, -0.14);
+  chevronShape.lineTo(-0.55, -0.08);
+  chevronShape.closePath();
+
+  const chevronGeo = new THREE.ShapeGeometry(chevronShape);
+  chevronGeo.rotateX(Math.PI / 2);
+  const chevron = new THREE.Mesh(chevronGeo, arrowMat);
+  chevron.position.set(0, 0.004, 1.25);
+  chevron.renderOrder = 7;
+  group.add(chevron);
+  disposables.push(chevronGeo);
+
+  group.position.y = 0.044;
+  group.visible = false;
+
+  const update = (
+    visible: boolean,
+    x: number,
+    z: number,
+    angle: number,
+    elapsed: number,
+    phaseOffset = 0
+  ) => {
+    group.visible = visible;
+    if (!visible) return;
+    group.position.set(x, 0.044, z);
+    group.rotation.y = angle;
+    const wave = Math.sin(elapsed * 7.5 + phaseOffset);
+    const scale = 0.96 + wave * 0.08;
+    arcMesh.scale.set(scale, 1, scale);
+    chevron.position.z = 1.2 + wave * 0.22;
+    arrowMat.opacity = 0.65 + wave * 0.2;
+    pulseMat.opacity = 0.4 + wave * 0.18;
+  };
+
+  return {
+    group,
+    update,
+    dispose: () => {
+      disposables.forEach((d) => d.dispose());
+    },
+  };
+}
+
