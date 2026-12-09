@@ -109,6 +109,8 @@ export const PLAYSTYLE_DEFINITIONS: Record<PlayStyleId, PlayStyleDefinition> = {
 // Authentic signature PlayStyle presets keyed by base player identity
 const SIGNATURE_PLAYSTYLES: Record<string, PlayStyleId[]> = {
   'neymar jr': ['trickster', 'finesse_expert'],
+  'ousmane dembele': ['trickster', 'accelerator'],
+  'dembele': ['trickster', 'accelerator'],
   'ronaldinho': ['trickster', 'finesse_expert'],
   'vinicius jr': ['trickster', 'accelerator'],
   'marcelo': ['trickster', 'incisive_pass'],

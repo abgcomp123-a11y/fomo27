@@ -10,6 +10,14 @@ export const PLAYER_PORTRAIT_META: Record<string, PlayerPortraitMeta> = {
     "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Achraf_Hakimi_Morocco_v_Norway_7_June_2026-32.jpg/500px-Achraf_Hakimi_Morocco_v_Norway_7_June_2026-32.jpg",
     "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
   },
+  "Ousmane Dembélé": {
+    "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Ousmane_Dembele_France_v_Norway_26_June_26-085_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Ousmane Dembele": {
+    "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Ousmane_Dembele_France_v_Norway_26_June_26-085_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
   "Alessandro Bastoni": {
     "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/65/Norway_Italy_-_June_2025_A_36_%28cropped%29.jpg/500px-Norway_Italy_-_June_2025_A_36_%28cropped%29.jpg",
     "imageCredit": "MichaelEmilio · CC BY 4.0"
@@ -1352,6 +1360,29 @@ const RAW_PLAYERS_DATABASE: Player[] = [
     starSigningExclusive: true
   },
   {
+    id: 'p_star_dembele_124',
+    name: 'Ousmane Dembélé',
+    shortName: 'Dembélé',
+    position: 'RW',
+    ovr: 124,
+    rarity: 'TOTY',
+    club: 'Paris Saint-Germain',
+    league: 'Star Signings',
+    nation: 'France',
+    pace: 102,
+    shooting: 96,
+    passing: 95,
+    dribbling: 102,
+    defending: 42,
+    physical: 78,
+    skillMoves: 5,
+    weakFoot: 5,
+    marketValue: 92000000,
+    starSigningExclusive: true,
+    imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/0/0b/Ousmane_Dembele_France_v_Norway_26_June_26-085_%28cropped%29.jpg',
+    imageCredit: 'Bryan Berlin · CC BY-SA 4.0'
+  },
+  {
     id: 'p_star_henry_124',
     name: 'Thierry Henry',
     shortName: 'Henry',
@@ -1519,6 +1550,7 @@ const FEATURED_SIGNING_GALLERY_ITEMS: {
   { id: 'ss_ronaldo_st', playerId: 'p_star_ronaldo_st_125', shardCost: 1000, tag: 'GRAND ICON ST' },
   { id: 'ss_ronaldo_lw', playerId: 'p_star_ronaldo_lw_125', shardCost: 1000, tag: 'GRAND STAR LW' },
   { id: 'ss_neymar_lw', playerId: 'p_star_neymar_125', shardCost: 1000, tag: 'GRAND STAR LW' },
+  { id: 'ss_dembele', playerId: 'p_star_dembele_124', shardCost: 800, tag: 'TOTY RW' },
   { id: 'ss_henry', playerId: 'p_star_henry_124', shardCost: 900, tag: 'EVENT ICON' },
   { id: 'ss_p_pele_124', playerId: 'p_pele_124', shardCost: 850, tag: 'ICON ST' },
   { id: 'ss_p_ronaldo_r_124', playerId: 'p_ronaldo_r_124', shardCost: 850, tag: 'ICON ST' },
