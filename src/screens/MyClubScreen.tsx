@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { InventoryItem, Player, PlayStyleId, Squad } from '../types';
 import { PlayerCard, RankGemBadge } from '../components/PlayerCard';
+import { PlayerPortrait } from '../components/PlayerPortrait';
 import {
   ALL_FORMATIONS,
   BENCH_SLOT_COUNT,
@@ -501,7 +502,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                       }`}
                     >
                       {/* Top row: OVR + Natural Position Fit indicator */}
-                      <div className="w-full flex items-center justify-between leading-none">
+                      <div className="w-full flex items-center justify-between leading-none relative z-20">
                         <span className="text-[10px] sm:text-[11px] font-black font-mono text-white tabular-nums">
                           {entry.effectiveOvr}
                         </span>
@@ -522,11 +523,21 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                         </span>
                       </div>
 
-                      <span className="text-[8px] sm:text-[9px] font-extrabold text-white truncate max-w-[44px] sm:max-w-[58px] mt-0.5 sm:mt-1 leading-tight">
+                      <div className="relative z-10 flex items-end justify-center -my-0.5">
+                        <PlayerPortrait
+                          player={entry.player}
+                          size="xs"
+                          showCredit={false}
+                          priority={0}
+                          className="!w-7 !h-6 sm:!w-9 sm:!h-8"
+                        />
+                      </div>
+
+                      <span className="relative z-20 text-[8px] sm:text-[9px] font-extrabold text-white truncate max-w-[44px] sm:max-w-[58px] leading-tight">
                         {entry.player.shortName}
                       </span>
 
-                      <div className="flex items-center justify-center gap-0.5 sm:gap-1 mt-0.5">
+                      <div className="relative z-20 flex items-center justify-center gap-0.5 sm:gap-1 mt-0.5">
                         <span className="text-[7px] sm:text-[8px] font-bold text-slate-300/90 uppercase tracking-wider leading-none">
                           {slot.label}
                         </span>
@@ -557,21 +568,30 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
               {selectedSlot && selectedEntry ? (
                 <>
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-base font-black font-mono text-amber-400 tabular-nums">
-                          {selectedEntry.effectiveOvr}
-                        </span>
-                        {selectedEntry.rank > 0 && (
-                          <RankGemBadge rank={selectedEntry.rank} size="sm" />
-                        )}
-                        <span className="text-xs font-black text-white truncate max-w-[130px]">
-                          {selectedEntry.player.name}
-                        </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <PlayerPortrait
+                        player={selectedEntry.player}
+                        size="xs"
+                        showCredit={true}
+                        priority={0}
+                        className="!w-10 !h-10 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-base font-black font-mono text-amber-400 tabular-nums">
+                            {selectedEntry.effectiveOvr}
+                          </span>
+                          {selectedEntry.rank > 0 && (
+                            <RankGemBadge rank={selectedEntry.rank} size="sm" />
+                          )}
+                          <span className="text-xs font-black text-white truncate max-w-[110px]">
+                            {selectedEntry.player.name}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 mt-0.5 truncate">
+                          {selectedEntry.player.club} · Rank {selectedEntry.rank} ({getRankTierInfo(selectedEntry.rank).label})
+                        </p>
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-0.5">
-                        {selectedEntry.player.club} · Rank {selectedEntry.rank} ({getRankTierInfo(selectedEntry.rank).label})
-                      </p>
                     </div>
 
                     <div className="flex items-center gap-1">

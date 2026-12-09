@@ -55,6 +55,8 @@ export interface Player {
   weakFoot: number; // 1-5
   marketValue: number;
   image?: string;
+  imageUrl?: string;
+  imageCredit?: string;
   starSigningExclusive?: boolean;
   playStyles?: PlayerPlayStyle[];
 }

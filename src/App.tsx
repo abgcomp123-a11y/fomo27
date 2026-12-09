@@ -142,16 +142,22 @@ export default function App() {
   });
 
   const [userInventory, setUserInventory] = useState<InventoryItem[]>(() => {
+    const hydrateItem = (item: any): InventoryItem => {
+      const base = PLAYERS_DATABASE.find((p) => p.id === item.playerId);
+      return {
+        ...item,
+        level: typeof item.level === 'number' ? item.level : 1,
+        rank: typeof item.rank === 'number' ? Math.max(0, Math.min(MAX_PLAYER_RANK, item.rank)) : 0,
+        player: base ? { ...base, ...item.player } : item.player,
+      };
+    };
+
     const saved = localStorage.getItem('fc_inventory');
     if (saved !== null) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed.map((item) => ({
-            ...item,
-            level: typeof item.level === 'number' ? item.level : 1,
-            rank: typeof item.rank === 'number' ? Math.max(0, Math.min(MAX_PLAYER_RANK, item.rank)) : 0,
-          }));
+          return parsed.map(hydrateItem);
         }
       } catch {
         // fallback to starter squad
@@ -162,7 +168,7 @@ export default function App() {
       playerId: pid!,
       level: 1,
       rank: 0
-    }));
+    })).map(hydrateItem);
   });
 
   const [squad, setSquad] = useState<Squad>(() => {
