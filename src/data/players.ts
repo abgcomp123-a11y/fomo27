@@ -1079,6 +1079,27 @@ export const PLAYERS_DATABASE: Player[] = [
     starSigningExclusive: true
   },
   {
+    id: 'p_star_neymar_125',
+    name: 'Neymar Jr.',
+    shortName: 'Neymar Jr',
+    position: 'LW',
+    ovr: 125,
+    rarity: 'Icon',
+    club: 'Brazil Icons',
+    league: 'Star Signings',
+    nation: 'Brazil',
+    pace: 101,
+    shooting: 99,
+    passing: 98,
+    dribbling: 104,
+    defending: 44,
+    physical: 86,
+    skillMoves: 5,
+    weakFoot: 5,
+    marketValue: 97000000,
+    starSigningExclusive: true
+  },
+  {
     id: 'p_star_henry_124',
     name: 'Thierry Henry',
     shortName: 'Henry',
@@ -1235,6 +1256,7 @@ const FEATURED_SIGNING_GALLERY_ITEMS: {
 }[] = [
   { id: 'ss_ronaldo_st', playerId: 'p_star_ronaldo_st_125', shardCost: 1000, tag: 'GRAND ICON ST' },
   { id: 'ss_ronaldo_lw', playerId: 'p_star_ronaldo_lw_125', shardCost: 1000, tag: 'GRAND STAR LW' },
+  { id: 'ss_neymar_lw', playerId: 'p_star_neymar_125', shardCost: 1000, tag: 'GRAND STAR LW' },
   { id: 'ss_henry', playerId: 'p_star_henry_124', shardCost: 900, tag: 'EVENT ICON' },
   { id: 'ss_p_pele_124', playerId: 'p_pele_124', shardCost: 850, tag: 'ICON ST' },
   { id: 'ss_p_ronaldo_r_124', playerId: 'p_ronaldo_r_124', shardCost: 850, tag: 'ICON ST' },

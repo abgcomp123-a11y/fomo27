@@ -305,7 +305,7 @@ export default function App() {
       return [...existing, ...extraListings];
     };
 
-    const MARKET_SEED_VERSION = 'v2_marcelo_cafu';
+    const MARKET_SEED_VERSION = 'v3_neymar_125';
     const saved = localStorage.getItem('fc_market');
     const savedVer = localStorage.getItem('fc_market_seed_version');
     if (saved !== null) {
