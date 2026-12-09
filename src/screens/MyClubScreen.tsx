@@ -2,18 +2,24 @@ import React, { useMemo, useState } from 'react';
 import { InventoryItem, Player, Squad } from '../types';
 import { PlayerCard, RankGemBadge } from '../components/PlayerCard';
 import {
+  ALL_FORMATIONS,
   BENCH_SLOT_COUNT,
-  FORMATION_433_SLOTS,
+  FORMATION_GROUPS,
+  FormationDefenseGroup,
+  getFormationDefinition,
+  getFormationSlots,
   getPositionCategory,
   isNaturalPositionFit,
   PositionCategory,
 } from '../data/formations';
 import {
+  getActiveSquadNormalizedNames,
   getNextRankCost,
   getOutOfPositionPenalty,
   getRankTierInfo,
   getRankedPlayer,
   MAX_PLAYER_RANK,
+  normalizePlayerName,
   STAT_BOOST_PER_RANK,
   TeamOvrBreakdown,
 } from '../utils/teamOvr';
@@ -32,6 +38,8 @@ import {
   ArrowUpCircle,
   Info,
   Star,
+  ChevronDown,
+  LayoutGrid,
 } from 'lucide-react';
 
 export type SquadSlotTarget =
@@ -48,6 +56,7 @@ interface MyClubScreenProps {
   userInventory: InventoryItem[];
   onAssignSlot: (target: SquadSlotTarget, instanceId: string | null) => void;
   onSwapSlots: (slotA: SquadSlotTarget, slotB: SquadSlotTarget) => void;
+  onSelectFormation: (formationId: string) => void;
   onTrainPlayer: (instanceId: string) => boolean;
   onRankUpPlayer: (instanceId: string) => {
     success: boolean;
@@ -75,6 +84,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   userInventory,
   onAssignSlot,
   onSwapSlots,
+  onSelectFormation,
   onTrainPlayer,
   onRankUpPlayer,
   onSellPlayer,
@@ -84,6 +94,8 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   const [drawerTargetSlot, setDrawerTargetSlot] = useState<SquadSlotTarget | null>(null);
   const [dragSourceSlot, setDragSourceSlot] = useState<SquadSlotTarget | null>(null);
   const [detailsInstanceId, setDetailsInstanceId] = useState<string | null>(null);
+  const [showFormationModal, setShowFormationModal] = useState<boolean>(false);
+  const [formationGroupFilter, setFormationGroupFilter] = useState<'ALL' | FormationDefenseGroup>('ALL');
   const [modalFeedback, setModalFeedback] = useState<{
     tone: 'success' | 'warn';
     text: string;
@@ -93,6 +105,12 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   const [posFilter, setPosFilter] = useState<'ALL' | PositionCategory>('ALL');
   const [ovrSortDesc, setOvrSortDesc] = useState<boolean>(true);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const activeFormationDef = useMemo(
+    () => getFormationDefinition(squad.formation),
+    [squad.formation]
+  );
+  const formationSlots = activeFormationDef.slots;
 
   const benchSlots = useMemo(
     () => Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
@@ -128,7 +146,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   // Track where each instanceId is currently slotted
   const slotLocationByInstance = useMemo(() => {
     const map = new Map<string, string>();
-    FORMATION_433_SLOTS.forEach((slot) => {
+    formationSlots.forEach((slot) => {
       const id = squad.positions[slot.key];
       if (id) map.set(id, slot.label);
     });
@@ -136,15 +154,15 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
       if (id) map.set(id, `SUB ${idx + 1}`);
     });
     return map;
-  }, [squad.positions, benchSlots]);
+  }, [squad.positions, benchSlots, formationSlots]);
 
   const filledStartersCount = useMemo(
     () =>
-      FORMATION_433_SLOTS.filter((slot) => {
+      formationSlots.filter((slot) => {
         const id = squad.positions[slot.key];
         return Boolean(id && inventoryByInstance.has(id));
       }).length,
-    [squad.positions, inventoryByInstance]
+    [squad.positions, inventoryByInstance, formationSlots]
   );
 
   const getSlotInstanceId = (slot: SquadSlotTarget | null): string | null => {
@@ -154,7 +172,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
 
   const getSlotLabel = (slot: SquadSlotTarget): string => {
     if (slot.kind === 'bench') return `SUB ${slot.index + 1}`;
-    const found = FORMATION_433_SLOTS.find((s) => s.key === slot.key);
+    const found = formationSlots.find((s) => s.key === slot.key);
     return found ? found.label : slot.key;
   };
 
@@ -232,16 +250,32 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   const selectedEntry = selectedInstanceId ? inventoryByInstance.get(selectedInstanceId) ?? null : null;
   const selectedSlotSpec =
     selectedSlot && selectedSlot.kind === 'pitch'
-      ? FORMATION_433_SLOTS.find((s) => s.key === selectedSlot.key) ?? null
+      ? formationSlots.find((s) => s.key === selectedSlot.key) ?? null
       : null;
   const selectedFitOk =
     selectedSlot && selectedSlot.kind === 'pitch' && selectedEntry
-      ? isNaturalPositionFit(selectedEntry.player.position, selectedSlot.key)
+      ? isNaturalPositionFit(selectedEntry.player.position, selectedSlot.key, activeFormationDef.id)
       : true;
   const selectedPenalty =
     selectedSlotSpec && selectedEntry
       ? getOutOfPositionPenalty(selectedEntry.player.position, selectedSlotSpec.naturalPos)
       : 0;
+
+  const activeNamesExcludingDrawer = useMemo(
+    () =>
+      drawerTargetSlot
+        ? getActiveSquadNormalizedNames(squad, userInventory, playersDb, drawerTargetSlot)
+        : new Map<string, string>(),
+    [squad, userInventory, playersDb, drawerTargetSlot]
+  );
+
+  const drawerTargetSpec = useMemo(
+    () =>
+      drawerTargetSlot && drawerTargetSlot.kind === 'pitch'
+        ? formationSlots.find((s) => s.key === drawerTargetSlot.key) ?? null
+        : null,
+    [drawerTargetSlot, formationSlots]
+  );
 
   const modalEntry = detailsInstanceId ? inventoryByInstance.get(detailsInstanceId) ?? null : null;
 
@@ -270,6 +304,17 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
             MY CLUB
           </h2>
 
+          {/* Formation Picker Trigger Button */}
+          <button
+            type="button"
+            onClick={() => setShowFormationModal(true)}
+            className="flex items-center gap-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 hover:border-cyan-300 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-black text-cyan-200 transition-colors cursor-pointer"
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-cyan-400" />
+            <span>{activeFormationDef.name}</span>
+            <ChevronDown className="w-3.5 h-3.5 text-cyan-300" />
+          </button>
+
           {/* Squad Badge + Authentic FC Mobile Team OVR Breakdown Tooltip */}
           <div
             onMouseEnter={() => setShowOvrTooltip(true)}
@@ -277,8 +322,6 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
             onClick={() => setShowOvrTooltip((prev) => !prev)}
             className="relative flex items-center gap-1.5 sm:gap-2 text-xs font-bold tabular-nums bg-slate-900/90 border border-slate-700 hover:border-amber-400/60 px-2.5 sm:px-3 py-1 rounded-xl cursor-pointer transition-colors"
           >
-            <span className="text-cyan-300">{squad.formation}</span>
-            <span className="text-slate-600">·</span>
             <span className="text-slate-200">XI {filledStartersCount}/11</span>
             <span className="text-slate-600">·</span>
             <span className="text-amber-400 font-mono font-black flex items-center gap-1">
@@ -390,12 +433,17 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                 : 'Tap or drag to swap · Double-tap or click Rank Up for player details'}
             </div>
 
-            {FORMATION_433_SLOTS.map((slot) => {
+            {formationSlots.map((slot) => {
               const target: SquadSlotTarget = { kind: 'pitch', key: slot.key };
               const instanceId = squad.positions[slot.key];
               const entry = instanceId ? inventoryByInstance.get(instanceId) ?? null : null;
               const isSelected = isSameSlot(selectedSlot, target);
-              const isNatural = entry ? isNaturalPositionFit(entry.player.position, slot.key) : true;
+              const isNatural = entry
+                ? isNaturalPositionFit(entry.player.position, slot.key, activeFormationDef.id)
+                : true;
+              const penalty = entry
+                ? getOutOfPositionPenalty(entry.player.position, slot.naturalPos)
+                : 0;
 
               return (
                 <div
@@ -416,7 +464,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                   onDoubleClick={() => {
                     if (entry) openPlayerDetailsModal(entry.instanceId);
                   }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer transition-transform ${
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer transition-all duration-200 ${
                     isSelected ? 'z-30 scale-110' : 'z-20 hover:scale-105'
                   }`}
                 >
@@ -438,8 +486,8 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                         <span
                           title={
                             isNatural
-                              ? `Natural ${slot.label}`
-                              : `Out of Position (${entry.player.position} in ${slot.label})`
+                              ? `Natural ${slot.label} (0 penalty)`
+                              : `Out of Position (${entry.player.position} in ${slot.label}, -${penalty} OVR)`
                           }
                           className={`px-0.5 sm:px-1 py-0.5 rounded text-[7px] sm:text-[8px] font-black uppercase leading-none ${
                             isNatural
@@ -448,6 +496,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                           }`}
                         >
                           {entry.player.position}
+                          {!isNatural && penalty > 0 ? `-${penalty}` : ''}
                         </span>
                       </div>
 
@@ -602,13 +651,32 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                 </span>
                 <button
                   onClick={() => {
+                    const activeNames = new Set(
+                      Array.from(
+                        getActiveSquadNormalizedNames(squad, userInventory, playersDb).keys()
+                      )
+                    );
                     const unused = resolvedInventory
-                      .filter((item) => !slotLocationByInstance.has(item.instanceId))
+                      .filter((item) => {
+                        if (slotLocationByInstance.has(item.instanceId)) return false;
+                        const norm = normalizePlayerName(item.player.name);
+                        return !norm || !activeNames.has(norm);
+                      })
                       .sort((a, b) => b.effectiveOvr - a.effectiveOvr);
+
+                    const picked: typeof unused = [];
+                    const pickedNames = new Set(activeNames);
+                    for (const item of unused) {
+                      const norm = normalizePlayerName(item.player.name);
+                      if (norm && pickedNames.has(norm)) continue;
+                      if (norm) pickedNames.add(norm);
+                      picked.push(item);
+                    }
+
                     let ptr = 0;
                     benchSlots.forEach((existingId, idx) => {
-                      if (!existingId && ptr < unused.length) {
-                        onAssignSlot({ kind: 'bench', index: idx }, unused[ptr].instanceId);
+                      if (!existingId && ptr < picked.length) {
+                        onAssignSlot({ kind: 'bench', index: idx }, picked[ptr].instanceId);
                         ptr++;
                       }
                     });
@@ -1062,38 +1130,59 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 pr-1 py-1">
               {filteredSortedInventory.map((item) => {
                 const currentLoc = slotLocationByInstance.get(item.instanceId);
+                const normName = normalizePlayerName(item.player.name);
+                const conflictSlot = normName ? activeNamesExcludingDrawer.get(normName) : undefined;
+                const isDuplicateBlocked = Boolean(conflictSlot);
                 const naturalFit =
                   drawerTargetSlot.kind === 'pitch'
-                    ? isNaturalPositionFit(item.player.position, drawerTargetSlot.key)
+                    ? isNaturalPositionFit(
+                        item.player.position,
+                        drawerTargetSlot.key,
+                        activeFormationDef.id
+                      )
                     : true;
+                const slotPenalty = drawerTargetSpec
+                  ? getOutOfPositionPenalty(item.player.position, drawerTargetSpec.naturalPos)
+                  : 0;
 
                 return (
                   <div
                     key={item.instanceId}
                     onClick={() => {
+                      if (isDuplicateBlocked) return;
                       onAssignSlot(drawerTargetSlot, item.instanceId);
                       setDrawerTargetSlot(null);
                     }}
-                    className="rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-cyan-400 p-2 flex flex-col items-center cursor-pointer transition-all"
+                    className={`rounded-2xl border p-2 flex flex-col items-center transition-all relative ${
+                      isDuplicateBlocked
+                        ? 'bg-slate-950/70 border-slate-800/80 opacity-45 grayscale cursor-not-allowed'
+                        : 'bg-slate-900/90 border-slate-800 hover:border-cyan-400 cursor-pointer'
+                    }`}
                   >
-                    <div className="w-full flex items-center justify-between mb-1 px-1">
-                      <span
-                        className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
-                          drawerTargetSlot.kind === 'bench'
-                            ? 'bg-slate-800 text-slate-300'
+                    <div className="w-full flex items-center justify-between gap-1 mb-1 px-1">
+                      {isDuplicateBlocked ? (
+                        <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 truncate">
+                          Already in Squad
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                            drawerTargetSlot.kind === 'bench'
+                              ? 'bg-slate-800 text-slate-300'
+                              : naturalFit
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          }`}
+                        >
+                          {drawerTargetSlot.kind === 'bench'
+                            ? item.player.position
                             : naturalFit
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        }`}
-                      >
-                        {drawerTargetSlot.kind === 'bench'
-                          ? item.player.position
-                          : naturalFit
-                          ? 'Natural Fit'
-                          : 'Out of Pos'}
-                      </span>
-                      <span className="text-[9px] font-bold text-cyan-300">
-                        {currentLoc || 'Reserves'}
+                            ? 'Natural Fit'
+                            : `-${slotPenalty} OVR`}
+                        </span>
+                      )}
+                      <span className="text-[9px] font-bold text-cyan-300 shrink-0">
+                        {currentLoc || (conflictSlot ? `In ${conflictSlot}` : 'Reserves')}
                       </span>
                     </div>
 
@@ -1103,12 +1192,144 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                         rank={item.rank}
                         level={item.level}
                         size="sm"
-                        actionLabel={`Assign to ${getSlotLabel(drawerTargetSlot)}`}
+                        actionLabel={
+                          isDuplicateBlocked
+                            ? 'Already in Squad'
+                            : `Assign to ${getSlotLabel(drawerTargetSlot)}`
+                        }
                         onAction={() => {
+                          if (isDuplicateBlocked) return;
                           onAssignSlot(drawerTargetSlot, item.instanceId);
                           setDrawerTargetSlot(null);
                         }}
                       />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Formation Selector Modal (All 22 Formations) */}
+      {showFormationModal && (
+        <div
+          onClick={() => setShowFormationModal(false)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md overflow-y-auto [-webkit-overflow-scrolling:touch] flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-[95vw] max-w-4xl max-h-[86dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] my-auto bg-[#0b1220] border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3 gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center">
+                  <LayoutGrid className="w-5 h-5 text-cyan-300" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white uppercase tracking-wide">
+                    Select Team Formation
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Current: <strong className="text-cyan-300">{activeFormationDef.name}</strong> · Updates My Club &amp; 3D Match shape
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowFormationModal(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Defense Group Filter Tabs */}
+            <div className="flex overflow-x-auto gap-1.5 whitespace-nowrap max-w-full">
+              {(['ALL', ...FORMATION_GROUPS] as const).map((grp) => (
+                <button
+                  key={grp}
+                  onClick={() => setFormationGroupFilter(grp)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                    formationGroupFilter === grp
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {grp === 'ALL' ? `All Formations (${ALL_FORMATIONS.length})` : grp}
+                </button>
+              ))}
+            </div>
+
+            {/* Formation Cards Grid */}
+            <div className="flex flex-col gap-4">
+              {FORMATION_GROUPS.filter(
+                (grp) => formationGroupFilter === 'ALL' || formationGroupFilter === grp
+              ).map((grp) => {
+                const items = ALL_FORMATIONS.filter((f) => f.group === grp);
+                return (
+                  <div key={grp} className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300">
+                        {grp} Formations ({items.length})
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {items.map((formDef) => {
+                        const isCurrent = formDef.id === activeFormationDef.id;
+                        return (
+                          <button
+                            key={formDef.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectFormation(formDef.id);
+                              setSelectedSlot(null);
+                              setShowFormationModal(false);
+                            }}
+                            className={`text-left rounded-xl border p-3 flex items-center gap-3 transition-all cursor-pointer ${
+                              isCurrent
+                                ? 'bg-cyan-500/15 border-cyan-400 ring-1 ring-cyan-300/60 shadow-[0_0_20px_rgba(34,211,238,0.2)]'
+                                : 'bg-slate-900/90 border-slate-800 hover:border-cyan-400/60 hover:bg-slate-900'
+                            }`}
+                          >
+                            {/* Mini Pitch Tactical Preview */}
+                            <div className="w-20 h-14 shrink-0 rounded-lg bg-gradient-to-r from-emerald-950 via-emerald-900 to-emerald-950 border border-emerald-500/40 relative overflow-hidden">
+                              <div className="absolute inset-y-1 left-1/2 w-px bg-white/15" />
+                              {formDef.slots.map((s) => (
+                                <span
+                                  key={s.key}
+                                  style={{ top: s.top, left: s.left }}
+                                  className={`absolute -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full ${
+                                    s.simRole === 'GK'
+                                      ? 'bg-amber-300'
+                                      : s.simRole === 'DEF'
+                                        ? 'bg-sky-300'
+                                        : s.simRole === 'MID'
+                                          ? 'bg-emerald-300'
+                                          : 'bg-rose-400'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-xs font-black text-white truncate">
+                                  {formDef.name}
+                                </span>
+                                {isCurrent && (
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-400 text-slate-950 text-[9px] font-black uppercase shrink-0">
+                                    Active
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] text-slate-400 mt-0.5 truncate">
+                                {formDef.subtitle}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 );

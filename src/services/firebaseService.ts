@@ -25,7 +25,12 @@ import {
   Quest,
   Squad,
 } from '../types';
-import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS } from '../data/formations';
+import {
+  BENCH_SLOT_COUNT,
+  DEFAULT_FORMATION_ID,
+  getFormationDefinition,
+  getFormationSlots,
+} from '../data/formations';
 import { INITIAL_QUESTS } from '../data/players';
 
 const firebaseConfig = {
@@ -181,10 +186,10 @@ function serializeBench(bench: (string | null)[]): Record<string, string | null>
   return out;
 }
 
-function normalizePositions(raw: unknown): Squad['positions'] {
+function normalizePositions(raw: unknown, formation: string): Squad['positions'] {
   const pos: Squad['positions'] = {};
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, string | null>) : {};
-  FORMATION_433_SLOTS.forEach((slot) => {
+  getFormationSlots(formation).forEach((slot) => {
     const val = obj[slot.key];
     pos[slot.key] = typeof val === 'string' && val ? val : null;
   });
@@ -228,6 +233,14 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
     totalPulls: typeof rawPity.totalPulls === 'number' ? rawPity.totalPulls : 0,
   };
 
+  const resolvedFormation = getFormationDefinition(
+    typeof raw.selectedFormation === 'string'
+      ? raw.selectedFormation
+      : typeof raw.formation === 'string'
+        ? raw.formation
+        : DEFAULT_FORMATION_ID
+  ).id;
+
   return {
     username,
     passwordHash: String(raw.password || raw.passwordHash || ''),
@@ -239,9 +252,10 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
     vouchers: typeof raw.vouchers === 'number' ? raw.vouchers : 12,
     lastDailyRewardDate: typeof raw.lastDailyRewardDate === 'string' ? raw.lastDailyRewardDate : '',
     inventory: inv,
-    startingXI: normalizePositions(raw.startingXI),
+    startingXI: normalizePositions(raw.startingXI, resolvedFormation),
     bench: normalizeBench(raw.bench),
-    formation: typeof raw.formation === 'string' ? raw.formation : '4-3-3',
+    formation: resolvedFormation,
+    selectedFormation: resolvedFormation,
     quests,
     divisionRank,
     draftPity,
@@ -270,6 +284,9 @@ export async function createCloudAccount(
 
     const digest = await hashPassword(check.clean, passwordInput);
     const now = Date.now();
+    const resolvedFormation = getFormationDefinition(
+      seed.selectedFormation || seed.formation || DEFAULT_FORMATION_ID
+    ).id;
     const record = {
       username: check.clean,
       password: digest,
@@ -283,7 +300,8 @@ export async function createCloudAccount(
       inventory: seed.inventory,
       startingXI: seed.startingXI,
       bench: serializeBench(seed.bench),
-      formation: seed.formation || '4-3-3',
+      formation: resolvedFormation,
+      selectedFormation: resolvedFormation,
       quests: seed.quests,
       divisionRank: seed.divisionRank,
       draftPity: seed.draftPity,
@@ -358,6 +376,9 @@ export async function syncUserProfileToCloud(
 ): Promise<void> {
   const check = validateUsername(usernameInput);
   if (!check.valid) return;
+  const resolvedFormation = getFormationDefinition(
+    data.selectedFormation || data.formation || DEFAULT_FORMATION_ID
+  ).id;
   try {
     await update(ref(db, `users/${check.clean}`), {
       ovr: data.ovr,
@@ -370,7 +391,8 @@ export async function syncUserProfileToCloud(
       inventory: data.inventory,
       startingXI: data.startingXI,
       bench: serializeBench(data.bench),
-      formation: data.formation || '4-3-3',
+      formation: resolvedFormation,
+      selectedFormation: resolvedFormation,
       quests: data.quests,
       divisionRank: data.divisionRank,
       draftPity: data.draftPity,

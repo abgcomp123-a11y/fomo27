@@ -11,7 +11,7 @@ import {
   getVsaChanceOdds,
 } from '../types';
 import { PLAYERS_DATABASE } from '../data/players';
-import { BENCH_SLOT_COUNT, getPositionCategory } from '../data/formations';
+import { ALL_FORMATIONS, BENCH_SLOT_COUNT, buildAiOpponentLineup, getPositionCategory } from '../data/formations';
 import { getRankedPlayer, resolveSquadLineup } from '../utils/teamOvr';
 import {
   attachRoomPresence,
@@ -768,19 +768,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     const mirrorSpecs = (specs: MatchPlayerSpec[]): MatchPlayerSpec[] =>
       specs.map((sp) => ({ ...sp, hx: -sp.hx, hz: -sp.hz }));
 
-    const defaultOppSpecs: MatchPlayerSpec[] = [
-      { role: 'GK', slotLabel: 'GK', name: 'Courtois', ovr: 123, pace: 92, shooting: 95, passing: 93, hx: 50.2, hz: 0 },
-      { role: 'DEF', slotLabel: 'LB', name: 'Theo', ovr: 122, pace: 99, shooting: 80, passing: 87, hx: 29, hz: 20 },
-      { role: 'DEF', slotLabel: 'CB', name: 'Maldini', ovr: 124, pace: 95, shooting: 65, passing: 88, hx: 34, hz: 7.5 },
-      { role: 'DEF', slotLabel: 'CB', name: 'Van Dijk', ovr: 123, pace: 90, shooting: 60, passing: 85, hx: 34, hz: -7.5 },
-      { role: 'DEF', slotLabel: 'RB', name: 'C. Alberto', ovr: 122, pace: 96, shooting: 78, passing: 89, hx: 29, hz: -20 },
-      { role: 'MID', slotLabel: 'CDM', name: 'Rodri', ovr: 122, pace: 82, shooting: 86, passing: 94, hx: 19, hz: 0 },
-      { role: 'MID', slotLabel: 'CM', name: 'Gullit', ovr: 124, pace: 96, shooting: 95, passing: 95, hx: 10, hz: 13 },
-      { role: 'MID', slotLabel: 'CM', name: 'Zidane', ovr: 124, pace: 95, shooting: 97, passing: 99, hx: 10, hz: -13 },
-      { role: 'FWD', slotLabel: 'LW', name: 'Vini Jr', ovr: 123, pace: 100, shooting: 92, passing: 90, hx: 4, hz: 18 },
-      { role: 'FWD', slotLabel: 'ST', name: 'Pelé', ovr: 124, pace: 99, shooting: 99, passing: 96, hx: 2, hz: 0 },
-      { role: 'FWD', slotLabel: 'RW', name: 'Mbappé', ovr: 124, pace: 101, shooting: 98, passing: 92, hx: 4, hz: -18 },
-    ];
+    const aiOpponentFormation =
+      ALL_FORMATIONS[Math.floor(Math.random() * ALL_FORMATIONS.length)]?.id || '4-3-3';
+    const defaultOppSpecs: MatchPlayerSpec[] = buildAiOpponentLineup(aiOpponentFormation);
 
     const userSpecs: MatchPlayerSpec[] =
       isOnlineGuest && onlineConfig?.opponentLineup?.length === 11
@@ -944,10 +934,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       resetPlayersForKickoffFormation();
 
-      const userStriker =
-        sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
-      const oppStriker =
-        sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+      const findPrimaryStriker = (team: SimPlayer[]) =>
+        team.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+        team.find((p) => p.role === 'FWD') ||
+        team[9] ||
+        team[1];
+      const userStriker = findPrimaryStriker(sim.userTeam);
+      const oppStriker = findPrimaryStriker(sim.oppTeam);
 
       if (isUserKickoff && userStriker) {
         userStriker.x = -1.15;
@@ -1013,10 +1006,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     const startSecondHalfKickoff = (aiSubNames: string[] = []) => {
       resetPlayersForKickoffFormation();
 
-      const userStriker =
-        sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
-      const oppStriker =
-        sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+      const findPrimaryStriker = (team: SimPlayer[]) =>
+        team.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+        team.find((p) => p.role === 'FWD') ||
+        team[9] ||
+        team[1];
+      const userStriker = findPrimaryStriker(sim.userTeam);
+      const oppStriker = findPrimaryStriker(sim.oppTeam);
 
       if (userStriker) {
         userStriker.x = -7.5;
@@ -1286,7 +1282,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         p.facing = -Math.PI / 2;
       });
 
-      const starterForward = sim.userTeam[9] || sim.userTeam.find((p) => p.role === 'FWD') || sim.userTeam[1];
+      const starterForward =
+        sim.userTeam.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+        sim.userTeam.find((p) => p.role === 'FWD') ||
+        sim.userTeam[9] ||
+        sim.userTeam[1];
       syncActivePlayer(starterForward);
       sim.matchPhase = 'PLAYING';
       sim.passTargetLockTimer = 0;
@@ -2550,7 +2550,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             // Guest started dribbling on kickoff: unlock player movement immediately!
             playWhistleSound();
             const oppStriker =
-              sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+              sim.oppTeam.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+              sim.oppTeam.find((p) => p.role === 'FWD') ||
+              sim.oppTeam[9] ||
+              sim.oppTeam[1];
             if (oppStriker) {
               const oppIdx = sim.oppTeam.indexOf(oppStriker);
               if (oppIdx >= 0) sim.awayControlledIndex = oppIdx;
@@ -2572,7 +2575,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             }
             playWhistleSound();
             const oppStriker =
-              sim.oppTeam[9] || sim.oppTeam.find((p) => p.role === 'FWD') || sim.oppTeam[1];
+              sim.oppTeam.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+              sim.oppTeam.find((p) => p.role === 'FWD') ||
+              sim.oppTeam[9] ||
+              sim.oppTeam[1];
             const oppMid =
               sim.oppTeam.find((p) => p.role === 'MID') ||
               sim.oppTeam.find((p) => p !== oppStriker && p.role !== 'GK') ||
@@ -4560,6 +4566,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       if (!sim.kickoffState.isUserTeam) return;
       const kicker =
         sim.userTeam.find((p) => p.id === activePlayerIdRef.current) ||
+        sim.userTeam.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+        sim.userTeam.find((p) => p.role === 'FWD') ||
         sim.userTeam[9] ||
         sim.userTeam[1];
       if (!kicker) return;

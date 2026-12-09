@@ -1,5 +1,10 @@
 import { InventoryItem, MatchPlayerSpec, Player, Position, Squad } from '../types';
-import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS, getPositionCategory } from '../data/formations';
+import {
+  BENCH_SLOT_COUNT,
+  getFormationDefinition,
+  getFormationSlots,
+  getPositionCategory,
+} from '../data/formations';
 
 export const RANK_UP_COSTS = [100, 200, 400, 800, 1500] as const;
 export const MAX_PLAYER_RANK = 5;
@@ -109,17 +114,20 @@ export function getRankedPlayer(
 
 const SECONDARY_POSITION_MAP: Record<Position, Position[]> = {
   GK: [],
-  LB: ['CB', 'LM', 'RB'],
-  CB: ['LB', 'RB', 'CDM'],
-  RB: ['CB', 'RM', 'LB'],
+  LB: ['CB', 'LM', 'LWB', 'RB'],
+  LWB: ['LB', 'LM', 'CB', 'RB'],
+  CB: ['LB', 'RB', 'LWB', 'RWB', 'CDM'],
+  RB: ['CB', 'RM', 'RWB', 'LB'],
+  RWB: ['RB', 'RM', 'CB', 'LB'],
   CDM: ['CM', 'CB'],
   CM: ['CDM', 'CAM', 'LM', 'RM'],
-  CAM: ['CM', 'ST', 'LW', 'RW', 'LM', 'RM'],
-  LM: ['LW', 'CM', 'CAM', 'LB'],
-  RM: ['RW', 'CM', 'CAM', 'RB'],
-  LW: ['LM', 'RW', 'ST', 'CAM'],
-  RW: ['RM', 'LW', 'ST', 'CAM'],
-  ST: ['LW', 'RW', 'CAM'],
+  CAM: ['CM', 'CF', 'ST', 'LW', 'RW', 'LM', 'RM'],
+  LM: ['LW', 'CM', 'CAM', 'LB', 'LWB'],
+  RM: ['RW', 'CM', 'CAM', 'RB', 'RWB'],
+  LW: ['LM', 'RW', 'CF', 'ST', 'CAM'],
+  RW: ['RM', 'LW', 'CF', 'ST', 'CAM'],
+  CF: ['ST', 'CAM', 'LW', 'RW'],
+  ST: ['CF', 'LW', 'RW', 'CAM'],
 };
 
 /**
@@ -215,8 +223,9 @@ export function computeSquadOvrBreakdown(
   const playerMap = new Map<string, Player>();
   playersDb.forEach((p) => playerMap.set(p.id, p));
 
+  const formationSlots = getFormationSlots(squad.formation);
   const startingXI: SquadOvrInputItem[] = [];
-  FORMATION_433_SLOTS.forEach((slot) => {
+  formationSlots.forEach((slot) => {
     const instId = squad.positions[slot.key];
     if (!instId) return;
     const inv = invMap.get(instId);
@@ -255,7 +264,8 @@ export function resolveSquadLineup(
   userInventory: InventoryItem[],
   playersDb: Player[]
 ): MatchPlayerSpec[] {
-  return FORMATION_433_SLOTS.map((slot) => {
+  const formationSlots = getFormationSlots(squad.formation);
+  return formationSlots.map((slot) => {
     const instId = squad.positions[slot.key];
     if (instId) {
       const inv = userInventory.find((i) => i.instanceId === instId);
@@ -290,5 +300,211 @@ export function resolveSquadLineup(
       hz: slot.hz,
     };
   });
+}
+
+export function normalizePlayerName(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export type SquadSlotRef = { kind: 'pitch'; key: string } | { kind: 'bench'; index: number };
+
+export function getActiveSquadNormalizedNames(
+  squad: Squad,
+  userInventory: InventoryItem[],
+  playersDb: Player[],
+  excludeSlot?: SquadSlotRef | null
+): Map<string, string> {
+  const invMap = new Map<string, InventoryItem>();
+  userInventory.forEach((item) => invMap.set(item.instanceId, item));
+
+  const playerMap = new Map<string, Player>();
+  playersDb.forEach((p) => playerMap.set(p.id, p));
+
+  const activeNames = new Map<string, string>();
+  const slots = getFormationSlots(squad.formation);
+
+  slots.forEach((slot) => {
+    if (excludeSlot?.kind === 'pitch' && excludeSlot.key === slot.key) return;
+    const instId = squad.positions[slot.key];
+    if (!instId) return;
+    const inv = invMap.get(instId);
+    if (!inv) return;
+    const p = playerMap.get(inv.playerId);
+    if (!p) return;
+    const norm = normalizePlayerName(p.name);
+    if (norm && !activeNames.has(norm)) {
+      activeNames.set(norm, slot.label);
+    }
+  });
+
+  const benchArr = Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null);
+  benchArr.forEach((instId, idx) => {
+    if (excludeSlot?.kind === 'bench' && excludeSlot.index === idx) return;
+    if (!instId) return;
+    const inv = invMap.get(instId);
+    if (!inv) return;
+    const p = playerMap.get(inv.playerId);
+    if (!p) return;
+    const norm = normalizePlayerName(p.name);
+    if (norm && !activeNames.has(norm)) {
+      activeNames.set(norm, `SUB ${idx + 1}`);
+    }
+  });
+
+  return activeNames;
+}
+
+export function sanitizeSquadNoDuplicates(
+  squad: Squad,
+  userInventory: InventoryItem[],
+  playersDb: Player[]
+): Squad {
+  const def = getFormationDefinition(squad.formation);
+  const invMap = new Map<string, InventoryItem>();
+  userInventory.forEach((item) => invMap.set(item.instanceId, item));
+
+  const playerMap = new Map<string, Player>();
+  playersDb.forEach((p) => playerMap.set(p.id, p));
+
+  const usedInstanceIds = new Set<string>();
+  const usedNormNames = new Set<string>();
+  const cleanPositions: Record<string, string | null> = {};
+
+  def.slots.forEach((slot) => {
+    const instId = squad.positions?.[slot.key] ?? null;
+    if (!instId) {
+      cleanPositions[slot.key] = null;
+      return;
+    }
+    const inv = invMap.get(instId);
+    const p = inv ? playerMap.get(inv.playerId) : undefined;
+    if (!inv || !p) {
+      cleanPositions[slot.key] = null;
+      return;
+    }
+    const norm = normalizePlayerName(p.name);
+    if (usedInstanceIds.has(instId) || (norm && usedNormNames.has(norm))) {
+      cleanPositions[slot.key] = null;
+      return;
+    }
+    usedInstanceIds.add(instId);
+    if (norm) usedNormNames.add(norm);
+    cleanPositions[slot.key] = instId;
+  });
+
+  const cleanBench = Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => {
+    const instId = squad.bench?.[idx] ?? null;
+    if (!instId) return null;
+    const inv = invMap.get(instId);
+    const p = inv ? playerMap.get(inv.playerId) : undefined;
+    if (!inv || !p) return null;
+    const norm = normalizePlayerName(p.name);
+    if (usedInstanceIds.has(instId) || (norm && usedNormNames.has(norm))) {
+      return null;
+    }
+    usedInstanceIds.add(instId);
+    if (norm) usedNormNames.add(norm);
+    return instId;
+  });
+
+  return {
+    formation: def.id,
+    positions: cleanPositions,
+    bench: cleanBench,
+  };
+}
+
+export function remapSquadToFormation(
+  prevSquad: Squad,
+  newFormationId: string,
+  userInventory: InventoryItem[],
+  playersDb: Player[]
+): Squad {
+  const targetDef = getFormationDefinition(newFormationId);
+  const invMap = new Map<string, InventoryItem>();
+  userInventory.forEach((item) => invMap.set(item.instanceId, item));
+
+  const playerMap = new Map<string, Player>();
+  playersDb.forEach((p) => playerMap.set(p.id, p));
+
+  const newPositions: Record<string, string | null> = {};
+  targetDef.slots.forEach((s) => {
+    newPositions[s.key] = null;
+  });
+
+  const prevEntries = Object.entries(prevSquad.positions || {}).filter(
+    (entry): entry is [string, string] => Boolean(entry[1] && invMap.has(entry[1]))
+  );
+  const assignedInstances = new Set<string>();
+
+  // Pass 1: Keep exact slot key matches (e.g. GK, CB1, CB2, LB, RB, ST)
+  targetDef.slots.forEach((slot) => {
+    const match = prevSquad.positions?.[slot.key];
+    if (match && invMap.has(match) && !assignedInstances.has(match)) {
+      newPositions[slot.key] = match;
+      assignedInstances.add(match);
+    }
+  });
+
+  const remainingStarters = prevEntries
+    .map(([, instId]) => instId)
+    .filter((id) => !assignedInstances.has(id));
+
+  const getPlayerPos = (instId: string): Position | null => {
+    const inv = invMap.get(instId);
+    if (!inv) return null;
+    return playerMap.get(inv.playerId)?.position ?? null;
+  };
+
+  // Pass 2: Match remaining starters to slots with exact natural position fit
+  targetDef.slots.forEach((slot) => {
+    if (newPositions[slot.key]) return;
+    const idx = remainingStarters.findIndex((id) => getPlayerPos(id) === slot.naturalPos);
+    if (idx >= 0) {
+      const [chosen] = remainingStarters.splice(idx, 1);
+      newPositions[slot.key] = chosen;
+      assignedInstances.add(chosen);
+    }
+  });
+
+  // Pass 3: Match remaining starters to slots in the same category (GK/DEF/MID/FWD)
+  targetDef.slots.forEach((slot) => {
+    if (newPositions[slot.key]) return;
+    const idx = remainingStarters.findIndex((id) => {
+      const pos = getPlayerPos(id);
+      return pos ? getPositionCategory(pos) === slot.category : false;
+    });
+    if (idx >= 0) {
+      const [chosen] = remainingStarters.splice(idx, 1);
+      newPositions[slot.key] = chosen;
+      assignedInstances.add(chosen);
+    }
+  });
+
+  // Pass 4: Fill any remaining empty starter slots with leftover starters
+  targetDef.slots.forEach((slot) => {
+    if (newPositions[slot.key]) return;
+    const next = remainingStarters.shift();
+    if (next) {
+      newPositions[slot.key] = next;
+      assignedInstances.add(next);
+    }
+  });
+
+  return sanitizeSquadNoDuplicates(
+    {
+      formation: targetDef.id,
+      positions: newPositions,
+      bench: prevSquad.bench,
+    },
+    userInventory,
+    playersDb
+  );
 }
 

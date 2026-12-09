@@ -6,8 +6,22 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ScreenType, Player, Squad, DraftPityState, DraftPullResult, DraftPool, Quest, MarketListing, DivisionRank, StarSigningOffer, InventoryItem, OnlineMatchConfig, VsaOnlineConfig, CloudUserProfile } from './types';
 import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
-import { BENCH_SLOT_COUNT, FORMATION_433_SLOTS } from './data/formations';
-import { computeSquadOvrBreakdown, getNextRankCost, MAX_PLAYER_RANK, resolveSquadLineup } from './utils/teamOvr';
+import {
+  BENCH_SLOT_COUNT,
+  DEFAULT_FORMATION_ID,
+  getFormationDefinition,
+  getFormationSlots,
+} from './data/formations';
+import {
+  computeSquadOvrBreakdown,
+  getActiveSquadNormalizedNames,
+  getNextRankCost,
+  MAX_PLAYER_RANK,
+  normalizePlayerName,
+  remapSquadToFormation,
+  resolveSquadLineup,
+  sanitizeSquadNoDuplicates,
+} from './utils/teamOvr';
 import {
   clearActiveMatchFromStorage,
   createCloudAccount,
@@ -127,14 +141,30 @@ export default function App() {
       return byPid ? byPid.instanceId : null;
     };
 
+    const getNormNameForInstance = (instId: string): string => {
+      const inv = initialInv.find((i) => i.instanceId === instId);
+      if (!inv) return '';
+      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      return p ? normalizePlayerName(p.name) : '';
+    };
+
     const autoFillBench = (
       currentBench: (string | null)[],
       occupiedIds: Set<string>
     ): (string | null)[] => {
       const next = Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => currentBench[idx] ?? null);
       const used = new Set<string>(occupiedIds);
+      const usedNames = new Set<string>();
+      used.forEach((id) => {
+        const n = getNormNameForInstance(id);
+        if (n) usedNames.add(n);
+      });
       next.forEach((id) => {
-        if (id) used.add(id);
+        if (id) {
+          used.add(id);
+          const n = getNormNameForInstance(id);
+          if (n) usedNames.add(n);
+        }
       });
 
       const available = initialInv
@@ -149,20 +179,31 @@ export default function App() {
 
       let availIdx = 0;
       for (let i = 0; i < BENCH_SLOT_COUNT && availIdx < available.length; i++) {
-        if (!next[i]) {
-          next[i] = available[availIdx].instanceId;
-          availIdx++;
+        if (next[i]) continue;
+        while (availIdx < available.length) {
+          const cand = available[availIdx++];
+          const candName = getNormNameForInstance(cand.instanceId);
+          if (candName && usedNames.has(candName)) continue;
+          next[i] = cand.instanceId;
+          used.add(cand.instanceId);
+          if (candName) usedNames.add(candName);
+          break;
         }
       }
       return next;
     };
 
+    const savedFormation = localStorage.getItem('fc_selected_formation');
     const saved = localStorage.getItem('fc_squad');
     if (saved !== null) {
       try {
         const parsed: Squad = JSON.parse(saved);
+        const resolvedFormation = getFormationDefinition(
+          parsed.formation || savedFormation || DEFAULT_FORMATION_ID
+        ).id;
+        const formationSlots = getFormationSlots(resolvedFormation);
         const normalizedPos: Record<string, string | null> = {};
-        FORMATION_433_SLOTS.forEach((slot) => {
+        formationSlots.forEach((slot) => {
           normalizedPos[slot.key] = normalizeSlotValue(parsed.positions?.[slot.key]);
         });
         const hasBenchField = Array.isArray(parsed.bench);
@@ -173,13 +214,17 @@ export default function App() {
         const starterOccupied = new Set(
           Object.values(normalizedPos).filter(Boolean) as string[]
         );
-        return {
-          formation: parsed.formation || '4-3-3',
-          positions: normalizedPos,
-          bench: hasBenchField
-            ? normalizedBench
-            : autoFillBench(normalizedBench, starterOccupied)
-        };
+        return sanitizeSquadNoDuplicates(
+          {
+            formation: resolvedFormation,
+            positions: normalizedPos,
+            bench: hasBenchField
+              ? normalizedBench
+              : autoFillBench(normalizedBench, starterOccupied),
+          },
+          initialInv,
+          PLAYERS_DATABASE
+        );
       } catch {
         // Fallback to starter squad
       }
@@ -191,11 +236,16 @@ export default function App() {
       starterPositions[key] = match ? match.instanceId : null;
     });
     const starterOccupied = new Set(Object.values(starterPositions).filter(Boolean) as string[]);
-    return {
-      formation: STARTER_SQUAD_IDS.formation,
-      positions: starterPositions,
-      bench: autoFillBench([], starterOccupied)
-    };
+    const fallbackFormation = getFormationDefinition(savedFormation || STARTER_SQUAD_IDS.formation).id;
+    return sanitizeSquadNoDuplicates(
+      {
+        formation: fallbackFormation,
+        positions: starterPositions,
+        bench: autoFillBench([], starterOccupied),
+      },
+      initialInv,
+      PLAYERS_DATABASE
+    );
   });
 
   const [draftPity, setDraftPity] = useState<DraftPityState>(() => {
@@ -255,15 +305,18 @@ export default function App() {
       return [...existing, ...extraListings];
     };
 
+    const MARKET_SEED_VERSION = 'v2_marcelo_cafu';
     const saved = localStorage.getItem('fc_market');
+    const savedVer = localStorage.getItem('fc_market_seed_version');
     if (saved !== null) {
       try {
         const parsed: MarketListing[] = JSON.parse(saved);
         if (
           Array.isArray(parsed) &&
-          parsed.length <= 10 &&
-          parsed.every((l) => l.seller === 'System FC')
+          ((parsed.length <= 10 && parsed.every((l) => l.seller === 'System FC')) ||
+            savedVer !== MARKET_SEED_VERSION)
         ) {
+          localStorage.setItem('fc_market_seed_version', MARKET_SEED_VERSION);
           return buildAllMarketListings(parsed);
         }
         return parsed;
@@ -271,6 +324,7 @@ export default function App() {
         // fallback to full seeded market
       }
     }
+    localStorage.setItem('fc_market_seed_version', MARKET_SEED_VERSION);
     return buildAllMarketListings();
   });
 
@@ -320,6 +374,7 @@ export default function App() {
     localStorage.setItem('fc_rank_up_points', rankUpPoints.toString());
     localStorage.setItem('fc_daily_reward_date', lastDailyRewardDate);
     localStorage.setItem('fc_squad', JSON.stringify(squad));
+    localStorage.setItem('fc_selected_formation', squad.formation || DEFAULT_FORMATION_ID);
     localStorage.setItem('fc_inventory', JSON.stringify(userInventory));
     localStorage.setItem('fc_draft_pity', JSON.stringify(draftPity));
     localStorage.setItem('fc_quests', JSON.stringify(quests));
@@ -332,6 +387,18 @@ export default function App() {
 
   const applyCloudProfile = (profile: CloudUserProfile) => {
     cloudHydratedRef.current = false;
+    const resolvedFormation = getFormationDefinition(
+      profile.selectedFormation || profile.formation || DEFAULT_FORMATION_ID
+    ).id;
+    const cleanSquad = sanitizeSquadNoDuplicates(
+      {
+        formation: resolvedFormation,
+        positions: profile.startingXI,
+        bench: profile.bench,
+      },
+      profile.inventory,
+      PLAYERS_DATABASE
+    );
     setShards(profile.shards);
     setClaimedSignings(profile.claimedSignings);
     setCoins(profile.coins);
@@ -340,11 +407,7 @@ export default function App() {
     setRankUpPoints(profile.rankUpPoints);
     setLastDailyRewardDate(profile.lastDailyRewardDate);
     setUserInventory(profile.inventory);
-    setSquad({
-      formation: profile.formation || '4-3-3',
-      positions: profile.startingXI,
-      bench: profile.bench,
-    });
+    setSquad(cleanSquad);
     setDraftPity(profile.draftPity);
     setQuests(profile.quests);
     setDivisionRank(profile.divisionRank);
@@ -352,6 +415,7 @@ export default function App() {
     setIsGuest(false);
     localStorage.removeItem('fc_is_guest');
     localStorage.setItem('fc_active_user', profile.username);
+    localStorage.setItem('fc_selected_formation', cleanSquad.formation);
     window.setTimeout(() => {
       cloudHydratedRef.current = true;
     }, 50);
@@ -484,7 +548,8 @@ export default function App() {
         inventory: userInventory,
         startingXI: squad.positions,
         bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
-        formation: squad.formation || '4-3-3',
+        formation: squad.formation || DEFAULT_FORMATION_ID,
+        selectedFormation: squad.formation || DEFAULT_FORMATION_ID,
         quests,
         divisionRank,
         draftPity,
@@ -540,6 +605,7 @@ export default function App() {
       startingXI: freshSquad.positions,
       bench: freshSquad.bench!,
       formation: freshSquad.formation,
+      selectedFormation: freshSquad.formation,
       quests: INITIAL_QUESTS,
       divisionRank: {
         name: 'World Class III',
@@ -753,6 +819,21 @@ export default function App() {
       );
 
       if (instanceId !== null) {
+        const invItem = userInventory.find((i) => i.instanceId === instanceId);
+        const player = invItem ? PLAYERS_DATABASE.find((p) => p.id === invItem.playerId) : undefined;
+        if (!invItem || !player) return prev;
+
+        const targetNorm = normalizePlayerName(player.name);
+        const activeNamesExcludingTarget = getActiveSquadNormalizedNames(
+          prev,
+          userInventory,
+          PLAYERS_DATABASE,
+          target
+        );
+        if (targetNorm && activeNamesExcludingTarget.has(targetNorm)) {
+          return prev;
+        }
+
         // Vacate any other slot currently holding this exact player instance
         Object.keys(nextPositions).forEach((k) => {
           if (nextPositions[k] === instanceId) nextPositions[k] = null;
@@ -774,6 +855,10 @@ export default function App() {
         bench: nextBench
       };
     });
+  };
+
+  const handleSelectFormation = (formationId: string) => {
+    setSquad((prev) => remapSquadToFormation(prev, formationId, userInventory, PLAYERS_DATABASE));
   };
 
   const handleSwapSquadSlots = (
@@ -1166,6 +1251,7 @@ export default function App() {
             userInventory={userInventory}
             onAssignSlot={handleAssignSquadSlot}
             onSwapSlots={handleSwapSquadSlots}
+            onSelectFormation={handleSelectFormation}
             onTrainPlayer={handleTrainPlayer}
             onRankUpPlayer={handleRankUpPlayer}
             onSellPlayer={handleSellPlayer}

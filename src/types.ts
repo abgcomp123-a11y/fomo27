@@ -1,4 +1,19 @@
-export type Position = 'GK' | 'LB' | 'CB' | 'RB' | 'CDM' | 'CM' | 'CAM' | 'LM' | 'RM' | 'LW' | 'RW' | 'ST';
+export type Position =
+  | 'GK'
+  | 'LB'
+  | 'LWB'
+  | 'CB'
+  | 'RB'
+  | 'RWB'
+  | 'CDM'
+  | 'CM'
+  | 'CAM'
+  | 'LM'
+  | 'RM'
+  | 'LW'
+  | 'RW'
+  | 'CF'
+  | 'ST';
 
 export type Rarity = 'Icon' | 'TOTY' | 'Heroes' | 'UCL' | 'Base';
 
@@ -272,6 +287,7 @@ export interface CloudUserProfile {
   startingXI: Squad['positions'];
   bench: (string | null)[];
   formation: string;
+  selectedFormation?: string;
   quests: Quest[];
   divisionRank: DivisionRank;
   draftPity: DraftPityState;
