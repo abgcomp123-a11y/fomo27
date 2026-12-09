@@ -110,9 +110,9 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   const style = getRarityStyles(player.rarity);
 
   const sizeClasses = {
-    sm: 'w-30 p-1.5 text-xs',
-    md: 'w-38 p-2 text-xs',
-    lg: 'w-48 p-2.5 text-sm',
+    sm: 'w-30 min-h-[200px] p-1.5 text-xs',
+    md: 'w-38 min-h-[250px] p-2 text-xs',
+    lg: 'w-48 min-h-[315px] p-2.5 text-sm',
   }[size];
 
   return (
@@ -144,7 +144,7 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
       </div>
 
       {/* Dedicated Upper Portrait Zone (h-[58%]) */}
-      <div className="relative w-full h-[58%] overflow-hidden flex items-end justify-center z-10 my-0.5">
+      <div className="relative w-full h-[58%] min-h-[96px] overflow-hidden flex items-end justify-center z-10 my-0.5">
         <PlayerPortrait player={player} size={size} priority={priority} className="w-full h-full" />
         <div className="absolute inset-x-0 bottom-0 h-1/5 bg-gradient-to-t from-black/90 to-transparent pointer-events-none z-10" />
       </div>

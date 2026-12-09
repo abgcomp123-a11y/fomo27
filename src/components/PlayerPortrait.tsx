@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Player, Rarity } from '../types';
 
 interface PlayerPortraitProps {
@@ -51,40 +51,34 @@ export const PlayerPortrait: React.FC<PlayerPortraitProps> = ({
   showCredit = true,
   className = '',
 }) => {
-  const slug = (player.name || 'player').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  const localCutoutPath = `./players/${slug}.png`;
-
-  const [useLocalCutout, setUseLocalCutout] = useState(true);
-  const [localError, setLocalError] = useState(false);
   const [wikiError, setWikiError] = useState(false);
   const [showAttribution, setShowAttribution] = useState(false);
 
-  const containerSize = {
+  useEffect(() => {
+    setWikiError(false);
+  }, [player.imageUrl]);
+
+  const defaultSize = {
     xs: 'w-8 h-8',
     sm: 'w-20 h-16',
     md: 'w-24 h-20',
     lg: 'w-32 h-28',
   }[size];
 
+  const sizeClass = className.includes('w-') && className.includes('h-') ? '' : defaultSize;
+
   return (
     <div
-      className={`relative flex items-end justify-center overflow-visible ${containerSize} ${className}`}
+      className={`relative flex items-end justify-center overflow-visible ${sizeClass} ${className}`}
     >
-      {useLocalCutout && !localError ? (
-        <img
-          src={localCutoutPath}
-          alt={player.name}
-          loading="lazy"
-          onError={() => setLocalError(true)}
-          className="w-full h-full object-contain object-bottom scale-110 drop-shadow-[0_6px_12px_rgba(0,0,0,0.75)] select-none pointer-events-none"
-        />
-      ) : player.imageUrl && !wikiError ? (
+      {player.imageUrl && !wikiError ? (
         <img
           src={player.imageUrl}
           alt={player.name}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setWikiError(true)}
-          className="w-full h-full object-cover object-top [mask-image:linear-gradient(to_bottom,black_75%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_75%,transparent_100%)] select-none pointer-events-none"
+          className="w-full h-full object-cover object-top [mask-image:linear-gradient(to_bottom,black_80%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_80%,transparent_100%)] select-none pointer-events-none"
         />
       ) : (
         <StylizedSilhouette rarity={player.rarity} />
