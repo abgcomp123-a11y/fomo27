@@ -1,5 +1,252 @@
 import { Player } from '../types';
-import { PLAYER_PORTRAIT_META } from './playerPortraits';
+
+export interface PlayerPortraitMeta {
+  imageUrl: string;
+  imageCredit: string;
+}
+
+export const PLAYER_PORTRAIT_META: Record<string, PlayerPortraitMeta> = {
+  "Achraf Hakimi": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Achraf_Hakimi_Morocco_v_Norway_7_June_2026-32.jpg/500px-Achraf_Hakimi_Morocco_v_Norway_7_June_2026-32.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Alessandro Bastoni": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/65/Norway_Italy_-_June_2025_A_36_%28cropped%29.jpg/500px-Norway_Italy_-_June_2025_A_36_%28cropped%29.jpg",
+    "imageCredit": "MichaelEmilio · CC BY 4.0"
+  },
+  "Alexander Isak": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/32/Alexander_Isak_-_Sweden_-_Greece21_%28cropped%29.jpg/500px-Alexander_Isak_-_Sweden_-_Greece21_%28cropped%29.jpg",
+    "imageCredit": "Mikael Hervestad · CC BY-SA 4.0"
+  },
+  "Alisson Becker": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/Alisson_Becker_Brazil_V_Morocco_13_June_2026-117_%28cropped%29.jpg/500px-Alisson_Becker_Brazil_V_Morocco_13_June_2026-117_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Antonio Rüdiger": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d3/Antonio_Rudiger_Ecuador_v_Germany_25_June_2026-002.jpg/500px-Antonio_Rudiger_Ecuador_v_Germany_25_June_2026-002.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Aurélien Tchouaméni": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c0/Aurelien_Tchouameni_France_v_Senegal_16_June_2026-447_%28cropped%29.jpg/500px-Aurelien_Tchouameni_France_v_Senegal_16_June_2026-447_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Bukayo Saka": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2f/Bukayo_Saka_England_v_Ghana_23_June_2026-057_%28cropped%29.jpg/500px-Bukayo_Saka_England_v_Ghana_23_June_2026-057_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Cafu": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/64/Cafu_-_26.02.2026_-_Cerim%C3%B4nia_de_apresenta%C3%A7%C3%A3o_das_ta%C3%A7as_da_Copa_do_Mundo_de_2026.jpg/500px-Cafu_-_26.02.2026_-_Cerim%C3%B4nia_de_apresenta%C3%A7%C3%A3o_das_ta%C3%A7as_da_Copa_do_Mundo_de_2026.jpg",
+    "imageCredit": "Lula Oficial · CC BY-SA 4.0"
+  },
+  "Carlos Alberto": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9b/Carlos_alberto_cosmos.jpg/500px-Carlos_alberto_cosmos.jpg",
+    "imageCredit": "Archival Photo · Public domain"
+  },
+  "Cole Palmer": {
+    "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/fb/Cole_Palmer_2025_FIFA_Club_World_Cup_Final.jpg",
+    "imageCredit": "The White House · Public domain"
+  },
+  "Cristiano Ronaldo": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/26/Cristiano_Ronaldo_Croatia_v_Portugal_2_July_2026-075_%28cropped%29.jpg/500px-Cristiano_Ronaldo_Croatia_v_Portugal_2_July_2026-075_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "David Beckham": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/73/David_Beckham_UNICEF_%28cropped2%29.jpg/500px-David_Beckham_UNICEF_%28cropped2%29.jpg",
+    "imageCredit": "Soccer Aid for Unicef · CC BY 3.0"
+  },
+  "Eduardo Camavinga": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/05/Ofrenda_de_la_Liga_y_la_Champions-13-L.Mill%C3%A1n_%2852109790215%29_%28cropped%29.jpg/500px-Ofrenda_de_la_Liga_y_la_Champions-13-L.Mill%C3%A1n_%2852109790215%29_%28cropped%29.jpg",
+    "imageCredit": "Fotografías Archimadrid.es · CC BY 2.0"
+  },
+  "Erling Haaland": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f0/Erling_Braut_Haaland_Norway.jpg/500px-Erling_Braut_Haaland_Norway.jpg",
+    "imageCredit": "Jahrenvisuals · CC BY 4.0"
+  },
+  "Federico Valverde": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/73/Federico_Valverde_2021_%28cropped%29.jpg/500px-Federico_Valverde_2021_%28cropped%29.jpg",
+    "imageCredit": "Real Madrid · CC BY 3.0"
+  },
+  "Florian Wirtz": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/70/Florian_Wirtz_Ecuador_v_Germany_25_June_2026-181_%28cropped%29.jpg/500px-Florian_Wirtz_Ecuador_v_Germany_25_June_2026-181_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Franz Beckenbauer": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/56/Franz_Beckenbauer_%281975%29.jpg/500px-Franz_Beckenbauer_%281975%29.jpg",
+    "imageCredit": "Panini Group · Public domain"
+  },
+  "Gabriel Magalhães": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8e/Gabriel_Magalhaes_Brazil_V_Morocco_13_June_2026-132_%28cropped%29.jpg/500px-Gabriel_Magalhaes_Brazil_V_Morocco_13_June_2026-132_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Gianluigi Buffon": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d7/Norway_Italy_-_June_2025_A_44_%28Gianluigi_Buffon%29.jpg/500px-Norway_Italy_-_June_2025_A_44_%28Gianluigi_Buffon%29.jpg",
+    "imageCredit": "MichaelEmilio · CC BY 4.0"
+  },
+  "Gianluigi Donnarumma": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Norway_Italy_-_June_2025_A_17_%28Gianluigi_Donnarumma%29.jpg/500px-Norway_Italy_-_June_2025_A_17_%28Gianluigi_Donnarumma%29.jpg",
+    "imageCredit": "MichaelEmilio · CC BY 4.0"
+  },
+  "Harry Kane": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a3/Harry_Kane_England_v_Ghana_23_June_2026-219_%28cropped%29.jpg/500px-Harry_Kane_England_v_Ghana_23_June_2026-219_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Jamal Musiala": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Jamal_Musiala_Ecuador_v_Germany_25_June_2026-174_%28cropped%29.jpg/500px-Jamal_Musiala_Ecuador_v_Germany_25_June_2026-174_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Jeremie Frimpong": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3e/Jeremie_Frimpong_04012026_%283%29_%28cropped%29.jpg/500px-Jeremie_Frimpong_04012026_%283%29_%28cropped%29.jpg",
+    "imageCredit": "Timmy96 · CC0"
+  },
+  "Joško Gvardiol": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/58/Josko_Gvardiol_Croatia_v_Portugal_2_July_2026-262.jpg/500px-Josko_Gvardiol_Croatia_v_Portugal_2_July_2026-262.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Jude Bellingham": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/23/Jude_Bellingham_England_v_Ghana_23_June_2026-061_%28cropped%29.jpg/500px-Jude_Bellingham_England_v_Ghana_23_June_2026-061_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Jules Koundé": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ee/Jules_Kounde_France_v_Senegal_16_June_2026-449_%28cropped%29.jpg/500px-Jules_Kounde_France_v_Senegal_16_June_2026-449_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Kaká": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6d/Kak%C3%A1_visited_Stadium_St._Petersburg.jpg/500px-Kak%C3%A1_visited_Stadium_St._Petersburg.jpg",
+    "imageCredit": "Евгений Асмолов · CC BY-SA 3.0"
+  },
+  "Kevin De Bruyne": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/Kevin_De_Bruyne_USMNT_v_Belgium_Mar_28_2026-64_%28cropped%29.jpg/500px-Kevin_De_Bruyne_USMNT_v_Belgium_Mar_28_2026-64_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Khvicha Kvaratskhelia": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Kvaratskhelia_asse_psg_2425.png/500px-Kvaratskhelia_asse_psg_2425.png",
+    "imageCredit": "Paté kroute · CC0"
+  },
+  "Kylian Mbappé": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/95/Kylian_Mbappe_France_v_Senegal_16_June_2026-391_%28cropped%29.jpg/500px-Kylian_Mbappe_France_v_Senegal_16_June_2026-391_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Lamine Yamal": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Lamine_Yamal_France_v_Spain_7.24.26-142.jpg/500px-Lamine_Yamal_France_v_Spain_7.24.26-142.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Lautaro Martínez": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e9/Lautaro_Martinez_Argentina_v_Spain_19_July_2026-049_%28cropped%29.jpg/500px-Lautaro_Martinez_Argentina_v_Spain_19_July_2026-049_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Lionel Messi": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c8/Leo_Messi_Argentina_v_Egypt_7_July_2026-1.jpg/500px-Leo_Messi_Argentina_v_Egypt_7_July_2026-1.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Lothar Matthäus": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/84/2019_Lothar_Matth%C3%A4us.jpg/500px-2019_Lothar_Matth%C3%A4us.jpg",
+    "imageCredit": "Steffen Prößdorf · CC BY-SA 4.0"
+  },
+  "Marc-André ter Stegen": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/97/Marc-Andre_Ter_Stegen_ACCI_FCBARCELONA_Turisme_Catalunya_gira_pretemporada_CATPRESS.jpg/500px-Marc-Andre_Ter_Stegen_ACCI_FCBARCELONA_Turisme_Catalunya_gira_pretemporada_CATPRESS.jpg",
+    "imageCredit": "Government of Catalonia · CC0"
+  },
+  "Marcelo": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c6/Marcelo_Vieira_in_2022.jpg/500px-Marcelo_Vieira_in_2022.jpg",
+    "imageCredit": "Fotografías Archimadrid.es · CC BY 2.0"
+  },
+  "Martin Ødegaard": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Martin_Odegaard_France_v_Norway_26_June_26-014.jpg/500px-Martin_Odegaard_France_v_Norway_26_June_26-014.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Mike Maignan": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/Mike_Maignan_France_v_Norway_26_June_26-132_%28cropped%29.jpg/500px-Mike_Maignan_France_v_Norway_26_June_26-132_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Mohamed Salah": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a6/Mohamed_Salah_Argentina_v_Egypt_7_July_2026-163_%28cropped%29.jpg/500px-Mohamed_Salah_Argentina_v_Egypt_7_July_2026-163_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Neymar Jr.": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c0/Neymar_Junior_Brazil_V_Morocco_13_June_2026-40.jpg/500px-Neymar_Junior_Brazil_V_Morocco_13_June_2026-40.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Nicolò Barella": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/33/Nicol%C3%B2_Barella_in_2021_%28cropped_2%29.jpg/500px-Nicol%C3%B2_Barella_in_2021_%28cropped_2%29.jpg",
+    "imageCredit": "Biser Todorov · CC BY 4.0"
+  },
+  "Paolo Maldini": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0a/Paolo_Maldini_AC_Milan_Technical_director_2018.jpg/500px-Paolo_Maldini_AC_Milan_Technical_director_2018.jpg",
+    "imageCredit": "GOAL TV · CC BY 3.0"
+  },
+  "Pedri González": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1c/Pedri_France_v_Spain_7.24.26-245.jpg/500px-Pedri_France_v_Spain_7.24.26-245.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Pelé": {
+    "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/5e/Pele_con_brasil_%28cropped%29.jpg",
+    "imageCredit": "Archival Photo · Public domain"
+  },
+  "Phil Foden": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/53/2023-10-04_Fu%C3%9Fball%2C_M%C3%A4nner%2C_UEFA_Champions_League%2C_RB_Leipzig_-_Manchester_City_FC_1DX_2613%2C_Phil_Foden.jpg/500px-2023-10-04_Fu%C3%9Fball%2C_M%C3%A4nner%2C_UEFA_Champions_League%2C_RB_Leipzig_-_Manchester_City_FC_1DX_2613%2C_Phil_Foden.jpg",
+    "imageCredit": "Steffen Prößdorf · CC BY-SA 4.0"
+  },
+  "Rafael Leão": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ef/Rafael_Leao_Croatia_v_Portugal_2_July_2026-187_%28cropped%29.jpg/500px-Rafael_Leao_Croatia_v_Portugal_2_July_2026-187_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Roberto Carlos": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a8/LS3_1288_%2853332367864%29_%28cropped%29.jpg/500px-LS3_1288_%2853332367864%29_%28cropped%29.jpg",
+    "imageCredit": "Web Summit · CC BY 2.0"
+  },
+  "Rodri": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7a/Rodri_Argentina_v_Spain_19_July_2026-187_%28cropped%29.jpg/500px-Rodri_Argentina_v_Spain_19_July_2026-187_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Ronaldinho": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/77/2019_-_Press_conferences_-_Day_1_ENX_6950_%2849019873887%29_%28cropped%29.jpg/500px-2019_-_Press_conferences_-_Day_1_ENX_6950_%2849019873887%29_%28cropped%29.jpg",
+    "imageCredit": "Web Summit · CC BY 2.0"
+  },
+  "Ronaldo Nazário": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/12.12.2025_%E2%80%93_Cerim%C3%B4nia_de_lan%C3%A7amento_do_SBT_News_-_54980664160_%28cropped2%29.jpg/500px-12.12.2025_%E2%80%93_Cerim%C3%B4nia_de_lan%C3%A7amento_do_SBT_News_-_54980664160_%28cropped2%29.jpg",
+    "imageCredit": "Lula Oficial · CC BY-SA 4.0"
+  },
+  "Ruud Gullit": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/67/25th_Laureus_World_Sports_Awards_-_Ruud_Gullit_-_240422_131911_%28cropped%29.jpg/500px-25th_Laureus_World_Sports_Awards_-_Ruud_Gullit_-_240422_131911_%28cropped%29.jpg",
+    "imageCredit": "Barcex · CC BY-SA 4.0"
+  },
+  "Theo Hernández": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a6/Theo_Hernandez_France_v_Sweden_6.30.26-245.jpg/500px-Theo_Hernandez_France_v_Sweden_6.30.26-245.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Thibaut Courtois": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a4/Thibaut_Courtois_Belgium_v_USA_6_July_2026-076_%28cropped%29.jpg/500px-Thibaut_Courtois_Belgium_v_USA_6_July_2026-076_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Thierry Henry": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/Thierry_Henry_%2851649035951%29_%28cropped%29.jpg/500px-Thierry_Henry_%2851649035951%29_%28cropped%29.jpg",
+    "imageCredit": "Web Summit · CC BY 2.0"
+  },
+  "Viktor Gyökeres": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9c/Viktor_Gyokeres_France_v_Sweden_6.30.26-123_%28cropped%29.jpg/500px-Viktor_Gyokeres_France_v_Sweden_6.30.26-123_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Vinícius Jr.": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/10/Vin%C3%ADcius_J%C3%BAnior_Brazil_V_Morocco_13_June_2026-207_%28cropped%29.jpg/500px-Vin%C3%ADcius_J%C3%BAnior_Brazil_V_Morocco_13_June_2026-207_%28cropped%29.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Virgil van Dijk": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5d/20160604_AUT_NED_8876_%28cropped%29.jpg/500px-20160604_AUT_NED_8876_%28cropped%29.jpg",
+    "imageCredit": "Ailura · CC BY-SA 3.0 at"
+  },
+  "William Saliba": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/06/William_Saliba_France_v_Paraguay_4_July_2026-183.jpg/500px-William_Saliba_France_v_Paraguay_4_July_2026-183.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Zinedine Zidane": {
+    "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Zinedine_Zidane_by_Tasnim_03.jpg",
+    "imageCredit": "Hadi Abyar · CC BY 4.0"
+  },
+  "Álex Grimaldo": {
+    "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/87/Alex_Grimaldo_Argentina_v_Spain_19_July_2026-314.jpg/500px-Alex_Grimaldo_Argentina_v_Spain_19_July_2026-314.jpg",
+    "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  }
+};
 
 const RAW_PLAYERS_DATABASE: Player[] = [
   // 124 OVR GOD-TIER ICONS & TOTY
