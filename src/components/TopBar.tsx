@@ -82,13 +82,13 @@ export const TopBar: React.FC<TopBarProps> = ({
     equippedBadgeId === WINTER_BADGE_ID && Date.now() < BADGE_STORE_EXPIRES_AT;
 
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 h-14 sm:h-[58px] bg-[#070b14]/95 backdrop-blur-md border-b border-amber-500/30 px-2.5 sm:px-5 shadow-[0_6px_24px_rgba(0,0,0,0.6)] text-white flex items-center justify-between gap-2">
+    <header className="fixed top-0 left-0 right-0 z-50 h-14 sm:h-[58px] [@media(max-height:540px)]:h-11 bg-[#070b14]/95 backdrop-blur-md border-b border-amber-500/30 px-2.5 sm:px-5 shadow-[0_6px_24px_rgba(0,0,0,0.6)] text-white flex items-center justify-between gap-2">
       {/* Left: Club Profile Badge & Team OVR */}
       <div ref={menuContainerRef} className="relative flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={() => setMenuOpen((prev) => !prev)}
-          className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900/95 border border-slate-700/90 hover:border-amber-400/70 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+          className="flex items-center gap-2 px-2.5 py-1.5 [@media(max-height:540px)]:py-1 [@media(max-height:540px)]:px-2 rounded-xl bg-slate-900/95 border border-slate-700/90 hover:border-amber-400/70 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           title="Club & Account Menu"
         >
           <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-500/25 via-slate-900 to-indigo-600/30 border border-cyan-400/60 flex items-center justify-center shrink-0 shadow-[0_0_12px_rgba(6,182,212,0.25)]">
@@ -121,7 +121,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         {menuOpen && (
-          <div className="fixed left-2.5 sm:left-5 top-16 w-[92vw] max-w-sm max-h-[82dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1222] border border-amber-500/40 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.88)] p-4 whitespace-normal z-[80] text-left">
+          <div className="fixed left-2.5 sm:left-5 top-16 [@media(max-height:540px)]:top-12 w-[92vw] max-w-sm max-h-[82dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] bg-[#0b1222] border border-amber-500/40 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.88)] p-4 whitespace-normal z-[80] text-left">
             {isLoggedInCloud ? (
               <>
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">

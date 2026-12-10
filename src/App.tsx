@@ -2048,7 +2048,7 @@ export default function App() {
         currentScreen !== 'christmas' && (
           <button
             onClick={() => setCurrentScreen('home')}
-            className="fixed bottom-16 left-3 sm:bottom-18 sm:left-6 z-40 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/95 backdrop-blur-md border border-amber-500/40 px-3 sm:px-4 py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
+            className="fixed bottom-16 [@media(max-height:540px)]:bottom-12 left-3 sm:bottom-18 sm:left-6 z-40 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/95 backdrop-blur-md border border-amber-500/40 px-3 sm:px-4 py-2 [@media(max-height:540px)]:py-1.5 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
           >
             <Home className="w-4 h-4" />
             <span className="text-xs font-black uppercase tracking-wider">Home</span>
@@ -2061,10 +2061,10 @@ export default function App() {
           activeMatchMode
             ? 'flex-1 overflow-hidden flex flex-col'
             : currentScreen === 'play' || currentScreen === 'christmas'
-              ? 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-14 sm:pt-[58px] pb-2'
+              ? 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-14 sm:pt-[58px] [@media(max-height:540px)]:pt-11 pb-2'
               : currentScreen === 'home'
-                ? 'flex-1 h-[100dvh] w-full max-w-full overflow-hidden flex flex-col pt-14 sm:pt-[58px] pb-14 sm:pb-[58px]'
-                : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-14 sm:pt-[58px] pb-20 sm:pb-20'
+                ? 'flex-1 h-[100dvh] max-sm:portrait:h-auto max-sm:portrait:min-h-[100dvh] w-full max-w-full overflow-y-auto overflow-x-hidden flex flex-col pt-14 sm:pt-[58px] [@media(max-height:540px)]:pt-11 pb-14 sm:pb-[58px] [@media(max-height:540px)]:pb-11'
+                : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-14 sm:pt-[58px] [@media(max-height:540px)]:pt-11 pb-20 sm:pb-20 [@media(max-height:540px)]:pb-16'
         }
       >
         {currentScreen === 'home' && (
@@ -2074,6 +2074,7 @@ export default function App() {
             teamOvrBreakdown={teamOvrBreakdown}
             squad={squad}
             equippedBadgeId={equippedBadgeId}
+            vouchers={vouchers}
             dailyLoginStreak={dailyLoginStreak}
             dailyRewardClaimed={dailyRewardClaimedToday}
             onClaimDailyReward={handleClaimDailyReward}

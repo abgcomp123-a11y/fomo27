@@ -485,31 +485,31 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     (christmasProgress.node3Done ? 1 : 0);
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-3 pb-24 flex flex-col gap-4 md:min-h-[calc(100dvh-7.25rem)] text-white animate-in fade-in duration-300">
+    <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-3 [@media(max-height:540px)]:pt-1.5 pb-20 [@media(max-height:540px)]:pb-12 flex flex-col gap-4 [@media(max-height:540px)]:gap-2 md:min-h-[calc(100dvh-7.25rem)] [@media(max-height:540px)]:min-h-[calc(100dvh-2.75rem)] text-white animate-in fade-in duration-300">
       {activePlayTab === 'live_events' ? (
-        <div className="flex-1 flex flex-col justify-center gap-4 py-1">
+        <div className="flex-1 flex flex-col justify-center gap-4 [@media(max-height:540px)]:gap-1.5 py-1 [@media(max-height:540px)]:py-0">
           <div className="flex items-center justify-between gap-3">
             <div>
               <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
                 PLAY Hub · Live Events
               </span>
-              <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+              <h2 className="text-xl sm:text-2xl [@media(max-height:540px)]:text-lg font-black text-white tracking-tight">
                 Featured Seasonal Events
               </h2>
             </div>
             <button
               type="button"
               onClick={() => setActivePlayTab('division_rivals')}
-              className="px-3.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-amber-500/40 text-xs font-black text-amber-300 flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 [@media(max-height:540px)]:py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-amber-500/40 text-xs font-black text-amber-300 flex items-center gap-1.5 cursor-pointer"
             >
               <Trophy className="w-3.5 h-3.5" />
               Go to Division Rivals
             </button>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+          <div className="grid grid-cols-1 landscape:grid-cols-12 lg:grid-cols-12 gap-5 [@media(max-height:540px)]:gap-3 items-stretch">
             {/* Prominent 🎄 Christmas Event Showcase Card (Left-Center) */}
-            <div className="lg:col-span-7 flex flex-col gap-2.5">
+            <div className="landscape:col-span-7 lg:col-span-7 flex flex-col gap-2">
               <div
                 onClick={onOpenChristmasEvent}
                 role="button"
@@ -520,7 +520,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                     onOpenChristmasEvent();
                   }
                 }}
-                className="relative flex-1 min-h-[260px] rounded-3xl bg-gradient-to-br from-rose-950 via-[#10261b] to-sky-950 border-2 border-rose-400/65 hover:border-amber-300 p-5 sm:p-6 shadow-[0_0_38px_rgba(244,63,94,0.28)] cursor-pointer group transition-all flex flex-col justify-between gap-4 overflow-hidden"
+                className="relative flex-1 min-h-[260px] [@media(max-height:540px)]:min-h-0 rounded-3xl [@media(max-height:540px)]:rounded-2xl bg-gradient-to-br from-rose-950 via-[#10261b] to-sky-950 border-2 border-rose-400/65 hover:border-amber-300 p-5 sm:p-6 [@media(max-height:540px)]:p-3.5 shadow-[0_0_38px_rgba(244,63,94,0.28)] cursor-pointer group transition-all flex flex-col justify-between gap-4 [@media(max-height:540px)]:gap-2 overflow-hidden"
               >
                 {/* Decorative Winter Glows */}
                 <div className="absolute -right-10 -top-10 w-52 h-52 rounded-full bg-cyan-400/15 blur-2xl pointer-events-none" />
@@ -528,74 +528,74 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
 
                 <div className="relative z-10 flex items-start justify-between gap-3">
                   <div>
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/25 border border-rose-300/60 text-[10px] font-black uppercase tracking-widest text-rose-100">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 [@media(max-height:540px)]:py-0.5 rounded-full bg-rose-500/25 border border-rose-300/60 text-[10px] [@media(max-height:540px)]:text-[9px] font-black uppercase tracking-widest text-rose-100">
                       <Snowflake className="w-3.5 h-3.5 text-cyan-200 animate-spin" style={{ animationDuration: '12s' }} />
                       Seasonal Live Event
                     </div>
-                    <h3 className="text-2xl sm:text-3xl font-black text-white mt-2 tracking-tight">
+                    <h3 className="text-2xl sm:text-3xl [@media(max-height:540px)]:text-lg font-black text-white mt-2 [@media(max-height:540px)]:mt-1 tracking-tight">
                       🎄 Christmas Event
                     </h3>
-                    <p className="text-xs sm:text-sm text-slate-200/90 mt-1 max-w-md">
+                    <p className="text-xs sm:text-sm [@media(max-height:540px)]:text-[11px] [@media(max-height:540px)]:line-clamp-2 text-slate-200/90 mt-1 [@media(max-height:540px)]:mt-0.5 max-w-md">
                       Complete today&apos;s 2 randomized Skill Games + Clutch Final Match vs Winter All-Stars (118+ OVR) to unlock your daily Gift Box!
                     </p>
                   </div>
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-rose-500/30 via-amber-400/25 to-cyan-500/30 border border-amber-300/70 flex items-center justify-center text-3xl shadow-xl shrink-0 group-hover:scale-110 transition-transform">
+                  <div className="w-14 h-14 [@media(max-height:540px)]:w-10 [@media(max-height:540px)]:h-10 rounded-2xl [@media(max-height:540px)]:rounded-xl bg-gradient-to-br from-rose-500/30 via-amber-400/25 to-cyan-500/30 border border-amber-300/70 flex items-center justify-center text-3xl [@media(max-height:540px)]:text-xl shadow-xl shrink-0 group-hover:scale-110 transition-transform">
                     🎁
                   </div>
                 </div>
 
                 {/* Today's Challenge Snapshot */}
-                <div className="relative z-10 grid grid-cols-3 gap-2">
+                <div className="relative z-10 grid grid-cols-3 gap-2 [@media(max-height:540px)]:gap-1.5">
                   <div
-                    className={`rounded-xl border px-2.5 py-2 ${
+                    className={`rounded-xl border px-2.5 py-2 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-1.5 ${
                       christmasProgress.node1Done
                         ? 'bg-emerald-500/20 border-emerald-400/60'
                         : 'bg-slate-950/75 border-white/15'
                     }`}
                   >
-                    <p className="text-[9px] font-black uppercase text-slate-400">Node 1</p>
-                    <p className="text-[11px] font-black text-white truncate">{dailySchedule.node1.shortTitle}</p>
-                    <p className="text-[9px] font-bold text-emerald-300 mt-0.5">
+                    <p className="text-[9px] font-black uppercase text-slate-400 leading-none">Node 1</p>
+                    <p className="text-[11px] [@media(max-height:540px)]:text-[10px] font-black text-white truncate mt-0.5">{dailySchedule.node1.shortTitle}</p>
+                    <p className="text-[9px] font-bold text-emerald-300 mt-0.5 leading-none">
                       {christmasProgress.node1Done ? 'Cleared ✓' : '3/5 Goals'}
                     </p>
                   </div>
                   <div
-                    className={`rounded-xl border px-2.5 py-2 ${
+                    className={`rounded-xl border px-2.5 py-2 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-1.5 ${
                       christmasProgress.node2Done
                         ? 'bg-emerald-500/20 border-emerald-400/60'
                         : 'bg-slate-950/75 border-white/15'
                     }`}
                   >
-                    <p className="text-[9px] font-black uppercase text-slate-400">Node 2</p>
-                    <p className="text-[11px] font-black text-white truncate">{dailySchedule.node2.shortTitle}</p>
-                    <p className="text-[9px] font-bold text-emerald-300 mt-0.5">
+                    <p className="text-[9px] font-black uppercase text-slate-400 leading-none">Node 2</p>
+                    <p className="text-[11px] [@media(max-height:540px)]:text-[10px] font-black text-white truncate mt-0.5">{dailySchedule.node2.shortTitle}</p>
+                    <p className="text-[9px] font-bold text-emerald-300 mt-0.5 leading-none">
                       {christmasProgress.node2Done ? 'Cleared ✓' : '3/5 Goals'}
                     </p>
                   </div>
                   <div
-                    className={`rounded-xl border px-2.5 py-2 ${
+                    className={`rounded-xl border px-2.5 py-2 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-1.5 ${
                       christmasProgress.node3Done
                         ? 'bg-emerald-500/20 border-emerald-400/60'
                         : 'bg-slate-950/75 border-white/15'
                     }`}
                   >
-                    <p className="text-[9px] font-black uppercase text-slate-400">Final Match</p>
-                    <p className="text-[11px] font-black text-amber-200 truncate">{dailySchedule.node3.shortTitle}</p>
-                    <p className="text-[9px] font-bold text-cyan-300 mt-0.5">
+                    <p className="text-[9px] font-black uppercase text-slate-400 leading-none">Final Match</p>
+                    <p className="text-[11px] [@media(max-height:540px)]:text-[10px] font-black text-amber-200 truncate mt-0.5">{dailySchedule.node3.shortTitle}</p>
+                    <p className="text-[9px] font-bold text-cyan-300 mt-0.5 leading-none">
                       {christmasProgress.node3Done ? 'Won ✓' : '118+ AI'}
                     </p>
                   </div>
                 </div>
 
-                <div className="relative z-10 flex items-center justify-between gap-3 pt-2 border-t border-white/15">
-                  <div className="flex items-center gap-2 text-xs font-bold text-cyan-200">
-                    <Gift className="w-4 h-4 text-amber-300" />
+                <div className="relative z-10 flex items-center justify-between gap-3 pt-2 [@media(max-height:540px)]:pt-1.5 border-t border-white/15">
+                  <div className="flex items-center gap-2 text-xs [@media(max-height:540px)]:text-[11px] font-bold text-cyan-200">
+                    <Gift className="w-4 h-4 text-amber-300 shrink-0" />
                     <span>
                       Daily Progress: <strong className="font-mono text-white">{christmasDoneCount}/3</strong>
                       {christmasProgress.giftClaimedToday ? ' · Gift Claimed ✓' : ''}
                     </span>
                   </div>
-                  <span className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1 group-hover:brightness-110">
+                  <span className="px-4 py-2 [@media(max-height:540px)]:px-3 [@media(max-height:540px)]:py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 text-slate-950 font-black text-xs [@media(max-height:540px)]:text-[11px] uppercase tracking-wider shadow-lg flex items-center gap-1 group-hover:brightness-110">
                     Enter Event
                     <ChevronRight className="w-4 h-4" />
                   </span>
@@ -603,14 +603,14 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               </div>
 
               {/* Live Countdown Badge Underneath */}
-              <div className="w-fit inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-950/85 border border-cyan-400/60 text-xs font-black text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.22)]">
+              <div className="w-fit inline-flex items-center gap-2 px-3.5 py-1.5 [@media(max-height:540px)]:py-1 rounded-full bg-cyan-950/85 border border-cyan-400/60 text-xs [@media(max-height:540px)]:text-[11px] font-black text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.22)]">
                 <Clock className="w-3.5 h-3.5 text-cyan-300" />
                 <span>{christmasExpiry.label}</span>
               </div>
             </div>
 
             {/* Right Panel: Quick Division Rivals & FP Summary */}
-            <div className="lg:col-span-5 flex flex-col gap-3 justify-between rounded-3xl bg-gradient-to-br from-slate-900 via-[#0b1326] to-slate-950 border border-slate-700/80 p-5 shadow-xl">
+            <div className="landscape:col-span-5 lg:col-span-5 flex flex-col gap-3 [@media(max-height:540px)]:gap-2 justify-between rounded-3xl [@media(max-height:540px)]:rounded-2xl bg-gradient-to-br from-slate-900 via-[#0b1326] to-slate-950 border border-slate-700/80 p-5 [@media(max-height:540px)]:p-3.5 shadow-xl">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
@@ -620,21 +620,21 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
                     🔥 {fomoPoints} FP
                   </span>
                 </div>
-                <h3 className="text-lg font-black text-white mt-1.5">
+                <h3 className="text-lg [@media(max-height:540px)]:text-sm font-black text-white mt-1.5 [@media(max-height:540px)]:mt-1">
                   Division Rivals &amp; FOMO Milestones
                 </h3>
-                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                <p className="text-xs [@media(max-height:540px)]:text-[11px] text-slate-300 mt-1 [@media(max-height:540px)]:mt-0.5 leading-relaxed [@media(max-height:540px)]:leading-snug [@media(max-height:540px)]:line-clamp-2">
                   Climb VSA and Head-to-Head Star ranks, claim +100 🔥 FP every 6 Stars, and unlock the Season 1 ❄️ Winter Badge (+2 OVR).
                 </p>
 
-                <div className="mt-4 space-y-2">
-                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between">
-                    <span className="text-xs font-bold text-amber-200">VS Attack Rank</span>
-                    <span className="text-xs font-black font-mono text-white">{formatDivisionWithStars(vsaStars)}</span>
+                <div className="mt-4 [@media(max-height:540px)]:mt-2 space-y-2 [@media(max-height:540px)]:space-y-1.5">
+                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 [@media(max-height:540px)]:px-2.5 [@media(max-height:540px)]:py-1.5 flex items-center justify-between">
+                    <span className="text-xs [@media(max-height:540px)]:text-[11px] font-bold text-amber-200">VS Attack Rank</span>
+                    <span className="text-xs [@media(max-height:540px)]:text-[11px] font-black font-mono text-white">{formatDivisionWithStars(vsaStars)}</span>
                   </div>
-                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between">
-                    <span className="text-xs font-bold text-cyan-200">Head-to-Head Rank</span>
-                    <span className="text-xs font-black font-mono text-white">{formatDivisionWithStars(h2hStars)}</span>
+                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 [@media(max-height:540px)]:px-2.5 [@media(max-height:540px)]:py-1.5 flex items-center justify-between">
+                    <span className="text-xs [@media(max-height:540px)]:text-[11px] font-bold text-cyan-200">Head-to-Head Rank</span>
+                    <span className="text-xs [@media(max-height:540px)]:text-[11px] font-black font-mono text-white">{formatDivisionWithStars(h2hStars)}</span>
                   </div>
                 </div>
               </div>
@@ -642,7 +642,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setActivePlayTab('division_rivals')}
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 text-white font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-3 [@media(max-height:540px)]:py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 text-white font-black text-xs [@media(max-height:540px)]:text-[11px] uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Trophy className="w-4 h-4" />
                 Open Division Rivals (H2H &amp; VSA)
@@ -1342,13 +1342,13 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
       )}
 
       {/* Persistent PLAY Hub Bottom Bar (Live events + Division rivals + Back to Lobby) */}
-      <div className="fixed bottom-0 left-0 right-0 z-50 h-14 sm:h-[58px] bg-[#070b14]/95 backdrop-blur-md border-t border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2">
+      <div className="fixed bottom-0 left-0 right-0 z-50 h-14 sm:h-[58px] [@media(max-height:540px)]:h-11 bg-[#070b14]/95 backdrop-blur-md border-t border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onBackToLobby}
-          className="flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/60 text-xs font-black uppercase tracking-wider text-slate-200 hover:text-amber-300 transition-all shrink-0 cursor-pointer"
+          className="flex items-center gap-1.5 px-3 sm:px-4 py-2 [@media(max-height:540px)]:py-1 [@media(max-height:540px)]:px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/60 text-xs [@media(max-height:540px)]:text-[11px] font-black uppercase tracking-wider text-slate-200 hover:text-amber-300 transition-all shrink-0 cursor-pointer"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-4 h-4 [@media(max-height:540px)]:w-3.5 [@media(max-height:540px)]:h-3.5" />
           <span className="hidden sm:inline">Back to Lobby</span>
           <span className="sm:hidden">Lobby</span>
         </button>
@@ -1357,31 +1357,31 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
           <button
             type="button"
             onClick={() => setActivePlayTab('live_events')}
-            className={`flex items-center gap-2 px-4 sm:px-6 py-2 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all cursor-pointer ${
+            className={`flex items-center gap-2 px-4 sm:px-6 py-2 [@media(max-height:540px)]:py-1 [@media(max-height:540px)]:px-3 rounded-xl text-xs sm:text-sm [@media(max-height:540px)]:text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer ${
               activePlayTab === 'live_events'
                 ? 'bg-gradient-to-r from-rose-500/30 to-cyan-500/25 border border-cyan-300/70 text-white shadow-[0_0_18px_rgba(34,211,238,0.28)]'
                 : 'bg-slate-900/70 border border-slate-800 text-slate-400 hover:text-white'
             }`}
           >
-            <Sparkles className={`w-4 h-4 ${activePlayTab === 'live_events' ? 'text-cyan-300' : 'text-slate-400'}`} />
+            <Sparkles className={`w-4 h-4 [@media(max-height:540px)]:w-3.5 [@media(max-height:540px)]:h-3.5 ${activePlayTab === 'live_events' ? 'text-cyan-300' : 'text-slate-400'}`} />
             <span>Live events</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActivePlayTab('division_rivals')}
-            className={`flex items-center gap-2 px-4 sm:px-6 py-2 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all cursor-pointer ${
+            className={`flex items-center gap-2 px-4 sm:px-6 py-2 [@media(max-height:540px)]:py-1 [@media(max-height:540px)]:px-3 rounded-xl text-xs sm:text-sm [@media(max-height:540px)]:text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer ${
               activePlayTab === 'division_rivals'
                 ? 'bg-amber-500/25 border border-amber-400/70 text-amber-200 shadow-[0_0_18px_rgba(251,191,36,0.28)]'
                 : 'bg-slate-900/70 border border-slate-800 text-slate-400 hover:text-white'
             }`}
           >
-            <Trophy className={`w-4 h-4 ${activePlayTab === 'division_rivals' ? 'text-amber-300' : 'text-slate-400'}`} />
+            <Trophy className={`w-4 h-4 [@media(max-height:540px)]:w-3.5 [@media(max-height:540px)]:h-3.5 ${activePlayTab === 'division_rivals' ? 'text-amber-300' : 'text-slate-400'}`} />
             <span>Division rivals</span>
           </button>
         </div>
 
-        <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-cyan-300 bg-slate-900/80 border border-cyan-500/30 px-3 py-1.5 rounded-xl shrink-0">
+        <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-cyan-300 bg-slate-900/80 border border-cyan-500/30 px-3 py-1.5 [@media(max-height:540px)]:py-1 rounded-xl shrink-0">
           <span>OVR</span>
           <strong className="text-white">{teamOvr}</strong>
         </div>
