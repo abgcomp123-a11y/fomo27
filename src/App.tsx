@@ -26,8 +26,16 @@ import {
   WINTER_BADGE_ID,
   ChristmasDailyProgress,
   ChristmasMatchChallenge,
+  SignatureBoxProgress,
 } from './types';
-import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
+import {
+  ALL_PLAYERS_CATALOG,
+  PLAYERS_DATABASE,
+  LEV_YASHIN_SIGNATURE,
+  STARTER_SQUAD_IDS,
+  INITIAL_QUESTS,
+  STAR_SIGNINGS_GALLERY,
+} from './data/players';
 import {
   BENCH_SLOT_COUNT,
   DEFAULT_FORMATION_ID,
@@ -90,6 +98,7 @@ import { StoreScreen } from './screens/StoreScreen';
 import { StarSigningsScreen, getShardConvertValue } from './screens/StarSigningsScreen';
 import { QuestsScreen } from './screens/QuestsScreen';
 import { ChristmasEventScreen } from './screens/ChristmasEventScreen';
+import { SignatureBoxScreen } from './screens/SignatureBoxScreen';
 import { PackOpeningModal } from './components/PackOpeningModal';
 import { MatchEngine } from './components/MatchEngine';
 import {
@@ -99,6 +108,13 @@ import {
   getTodayUtcDateStr,
   normalizeChristmasProgress,
 } from './utils/christmasEvent';
+import {
+  createEmptySignatureBoxProgress,
+  getNextSignatureDraftCost,
+  normalizeSignatureBoxProgress,
+  SignatureDraftOutcome,
+  YASHIN_SIGNATURE_BOX_SLOTS,
+} from './utils/signatureBox';
 import { Home } from 'lucide-react';
 
 export default function App() {
@@ -225,9 +241,21 @@ export default function App() {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   });
 
+  const [signatureBoxProgress, setSignatureBoxProgress] = useState<SignatureBoxProgress>(() => {
+    const saved = localStorage.getItem('fc_signature_box_progress');
+    if (saved) {
+      try {
+        return normalizeSignatureBoxProgress(JSON.parse(saved));
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+    return createEmptySignatureBoxProgress();
+  });
+
   const [userInventory, setUserInventory] = useState<InventoryItem[]>(() => {
     const hydrateItem = (item: any): InventoryItem => {
-      const base = PLAYERS_DATABASE.find((p) => p.id === item.playerId);
+      const base = ALL_PLAYERS_CATALOG.find((p) => p.id === item.playerId);
       const mergedPlayer = base ? { ...base, ...item.player } : item.player;
       return {
         ...item,
@@ -285,7 +313,7 @@ export default function App() {
     const getNormNameForInstance = (instId: string): string => {
       const inv = initialInv.find((i) => i.instanceId === instId);
       if (!inv) return '';
-      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      const p = ALL_PLAYERS_CATALOG.find((item) => item.id === inv.playerId);
       return p ? normalizePlayerName(p.name) : '';
     };
 
@@ -311,8 +339,8 @@ export default function App() {
       const available = initialInv
         .filter((item) => !used.has(item.instanceId))
         .sort((a, b) => {
-          const pA = PLAYERS_DATABASE.find((p) => p.id === a.playerId);
-          const pB = PLAYERS_DATABASE.find((p) => p.id === b.playerId);
+          const pA = ALL_PLAYERS_CATALOG.find((p) => p.id === a.playerId);
+          const pB = ALL_PLAYERS_CATALOG.find((p) => p.id === b.playerId);
           const ovrA = (pA?.ovr ?? 0) + (a.level - 1);
           const ovrB = (pB?.ovr ?? 0) + (b.level - 1);
           return ovrB - ovrA;
@@ -364,7 +392,7 @@ export default function App() {
               : autoFillBench(normalizedBench, starterOccupied),
           },
           initialInv,
-          PLAYERS_DATABASE
+          ALL_PLAYERS_CATALOG
         );
       } catch {
         // Fallback to starter squad
@@ -385,7 +413,7 @@ export default function App() {
         bench: autoFillBench([], starterOccupied),
       },
       initialInv,
-      PLAYERS_DATABASE
+      ALL_PLAYERS_CATALOG
     );
   });
 
@@ -433,7 +461,7 @@ export default function App() {
       const existingPlayerIds = new Set(existing.map((l) => l.playerId));
       const baseTs = Date.now();
       const extraListings = [...PLAYERS_DATABASE]
-        .filter((p) => !existingPlayerIds.has(p.id))
+        .filter((p) => !p.isSignatureExclusive && !existingPlayerIds.has(p.id))
         .sort((a, b) => b.ovr - a.ovr)
         .map((p, idx) => ({
           id: `list_${p.id}_${idx}`,
@@ -443,10 +471,14 @@ export default function App() {
           price: Math.round(p.marketValue * (0.95 + Math.random() * 0.1)),
           listedAt: baseTs - idx * 1000
         }));
-      return [...existing, ...extraListings];
+      const cleanExisting = existing.filter((l) => {
+        const p = ALL_PLAYERS_CATALOG.find((item) => item.id === l.playerId);
+        return !p?.isSignatureExclusive;
+      });
+      return [...cleanExisting, ...extraListings];
     };
 
-    const MARKET_SEED_VERSION = 'v3_neymar_125';
+    const MARKET_SEED_VERSION = 'v4_sig_exclusivity';
     const saved = localStorage.getItem('fc_market');
     const savedVer = localStorage.getItem('fc_market_seed_version');
     if (saved !== null) {
@@ -460,7 +492,10 @@ export default function App() {
           localStorage.setItem('fc_market_seed_version', MARKET_SEED_VERSION);
           return buildAllMarketListings(parsed);
         }
-        return parsed;
+        return parsed.filter((l) => {
+          const p = ALL_PLAYERS_CATALOG.find((item) => item.id === l.playerId);
+          return !p?.isSignatureExclusive;
+        });
       } catch {
         // fallback to full seeded market
       }
@@ -617,6 +652,7 @@ export default function App() {
     localStorage.setItem('fc_daily_login_streak', dailyLoginStreak.toString());
     localStorage.setItem('fc_christmas_progress', JSON.stringify(christmasProgress));
     localStorage.setItem('fc_christmas_gift_count', christmasGiftClaimCount.toString());
+    localStorage.setItem('fc_signature_box_progress', JSON.stringify(signatureBoxProgress));
     localStorage.setItem('fc_squad', JSON.stringify(squad));
     localStorage.setItem('fc_selected_formation', squad.formation || DEFAULT_FORMATION_ID);
     localStorage.setItem('fc_inventory', JSON.stringify(userInventory));
@@ -651,6 +687,7 @@ export default function App() {
     dailyLoginStreak,
     christmasProgress,
     christmasGiftClaimCount,
+    signatureBoxProgress,
     squad,
     userInventory,
     draftPity,
@@ -669,7 +706,7 @@ export default function App() {
     equippedBadgeId,
   ]);
 
-  const baseTeamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, PLAYERS_DATABASE);
+  const baseTeamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, ALL_PLAYERS_CATALOG);
   const badgeOvrBonus =
     equippedBadgeId === WINTER_BADGE_ID && Date.now() < BADGE_STORE_EXPIRES_AT ? 2 : 0;
   const teamOvr = baseTeamOvrBreakdown.totalOvr + badgeOvrBonus;
@@ -692,7 +729,7 @@ export default function App() {
         lineupPlaystyleLevels: profile.lineupPlaystyleLevels,
       },
       profile.inventory,
-      PLAYERS_DATABASE
+      ALL_PLAYERS_CATALOG
     );
     setShards(profile.shards);
     setClaimedSignings(profile.claimedSignings);
@@ -720,6 +757,7 @@ export default function App() {
         ? Math.max(0, Math.floor(profile.christmasGiftClaimCount))
         : 0
     );
+    setSignatureBoxProgress(normalizeSignatureBoxProgress(profile.signatureBoxProgress));
     setUserInventory(profile.inventory);
     setSquad(cleanSquad);
     setDraftPity(profile.draftPity);
@@ -775,7 +813,7 @@ export default function App() {
     const oppLineup =
       Array.isArray(rawLineup) && rawLineup.length === 11
         ? rawLineup
-        : resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+        : resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
 
     return {
       roomId: room.roomId,
@@ -886,6 +924,7 @@ export default function App() {
         dailyLoginStreak,
         christmasProgress,
         christmasGiftClaimCount,
+        signatureBoxProgress,
         inventory: userInventory,
         startingXI: squad.positions,
         bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
@@ -923,6 +962,7 @@ export default function App() {
     dailyLoginStreak,
     christmasProgress,
     christmasGiftClaimCount,
+    signatureBoxProgress,
     userInventory,
     squad,
     quests,
@@ -958,7 +998,7 @@ export default function App() {
       positions: starterPositions,
       bench: Array.from({ length: BENCH_SLOT_COUNT }, () => null),
     };
-    const freshOvr = computeSquadOvrBreakdown(freshSquad, freshInv, PLAYERS_DATABASE).totalOvr;
+    const freshOvr = computeSquadOvrBreakdown(freshSquad, freshInv, ALL_PLAYERS_CATALOG).totalOvr;
     const starterTier = getDivisionFromStars(0);
     return {
       ovr: freshOvr,
@@ -972,6 +1012,7 @@ export default function App() {
       dailyLoginStreak: 0,
       christmasProgress: createEmptyChristmasProgress(getTodayUtcDateStr()),
       christmasGiftClaimCount: 0,
+      signatureBoxProgress: createEmptySignatureBoxProgress(),
       inventory: freshInv,
       startingXI: freshSquad.positions,
       bench: freshSquad.bench!,
@@ -1027,6 +1068,7 @@ export default function App() {
           dailyLoginStreak,
           christmasProgress,
           christmasGiftClaimCount,
+          signatureBoxProgress,
           inventory: userInventory,
           startingXI: squad.positions,
           bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
@@ -1085,9 +1127,9 @@ export default function App() {
   const handlePerformDraft = (count: 1 | 10): DraftPullResult[] | null => {
     if (vouchers < count) return null;
 
-    const poolAPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= 122 && p.ovr <= 124);
-    const poolBPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= 118 && p.ovr <= 121);
-    const poolCPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= 108 && p.ovr <= 117);
+    const poolAPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 122 && p.ovr <= 124);
+    const poolBPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 118 && p.ovr <= 121);
+    const poolCPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 108 && p.ovr <= 117);
 
     let nextA = draftPity.poolACount;
     let nextB = draftPity.poolBCount;
@@ -1219,14 +1261,14 @@ export default function App() {
 
       if (instanceId !== null) {
         const invItem = userInventory.find((i) => i.instanceId === instanceId);
-        const player = invItem ? PLAYERS_DATABASE.find((p) => p.id === invItem.playerId) : undefined;
+        const player = invItem ? ALL_PLAYERS_CATALOG.find((p) => p.id === invItem.playerId) : undefined;
         if (!invItem || !player) return prev;
 
         const targetNorm = normalizePlayerName(player.name);
         const activeNamesExcludingTarget = getActiveSquadNormalizedNames(
           prev,
           userInventory,
-          PLAYERS_DATABASE,
+          ALL_PLAYERS_CATALOG,
           target
         );
         if (targetNorm && activeNamesExcludingTarget.has(targetNorm)) {
@@ -1257,7 +1299,7 @@ export default function App() {
   };
 
   const handleSelectFormation = (formationId: string) => {
-    setSquad((prev) => remapSquadToFormation(prev, formationId, userInventory, PLAYERS_DATABASE));
+    setSquad((prev) => remapSquadToFormation(prev, formationId, userInventory, ALL_PLAYERS_CATALOG));
   };
 
   const handleSwapSquadSlots = (
@@ -1347,7 +1389,7 @@ export default function App() {
     if (!target) {
       return { success: false, reason: 'Player not found in My Club.' };
     }
-    const basePlayer = PLAYERS_DATABASE.find((p) => p.id === target.playerId);
+    const basePlayer = ALL_PLAYERS_CATALOG.find((p) => p.id === target.playerId);
     if (!basePlayer) {
       return { success: false, reason: 'Base player record unavailable.' };
     }
@@ -1464,9 +1506,13 @@ export default function App() {
 
     let awardedPlayer: Player | null = null;
     if (reward.guaranteedOvrCard !== null) {
-      const exactPool = PLAYERS_DATABASE.filter((p) => p.ovr === reward.guaranteedOvrCard);
+      const exactPool = PLAYERS_DATABASE.filter(
+        (p) => !p.isSignatureExclusive && p.ovr === reward.guaranteedOvrCard
+      );
       const fallbackPool =
-        exactPool.length > 0 ? exactPool : PLAYERS_DATABASE.filter((p) => p.ovr >= reward.guaranteedOvrCard!);
+        exactPool.length > 0
+          ? exactPool
+          : PLAYERS_DATABASE.filter((p) => !p.isSignatureExclusive && p.ovr >= reward.guaranteedOvrCard!);
       if (fallbackPool.length > 0) {
         awardedPlayer = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
         const instanceId = `xmas_gift_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1505,7 +1551,7 @@ export default function App() {
   const handleSellPlayer = (instanceId: string) => {
     const item = userInventory.find((i) => i.instanceId === instanceId);
     if (!item) return;
-    const p = PLAYERS_DATABASE.find((pl) => pl.id === item.playerId);
+    const p = ALL_PLAYERS_CATALOG.find((pl) => pl.id === item.playerId);
     const saleValue = p ? Math.round(p.marketValue * 0.5) : 10000;
 
     removeInstanceFromSquad(instanceId);
@@ -1514,6 +1560,8 @@ export default function App() {
   };
 
   const handleBuyPlayer = (listingId: string, price: number, playerId: string) => {
+    const catalogPlayer = ALL_PLAYERS_CATALOG.find((p) => p.id === playerId);
+    if (catalogPlayer?.isSignatureExclusive) return;
     setCoins((prev) => prev - price);
     setMarketListings((prev) => prev.filter((l) => l.id !== listingId));
     const newInstance: InventoryItem = {
@@ -1528,6 +1576,8 @@ export default function App() {
   const handleListPlayer = (instanceId: string, price: number) => {
     const item = userInventory.find((i) => i.instanceId === instanceId);
     if (!item) return;
+    const catalogPlayer = ALL_PLAYERS_CATALOG.find((p) => p.id === item.playerId);
+    if (catalogPlayer?.isSignatureExclusive) return;
     removeInstanceFromSquad(instanceId);
     setUserInventory((prev) => prev.filter((i) => i.instanceId !== instanceId));
     const newListing: MarketListing = {
@@ -1542,12 +1592,16 @@ export default function App() {
   };
 
   const handleOpenPack = (packName: string, costType: 'coins' | 'gems', costAmount: number, guaranteedOvr: number) => {
+    let nextCoins = coins;
+    let nextGems = gems;
     if (costType === 'coins') {
       if (coins < costAmount) return;
-      setCoins((prev) => prev - costAmount);
+      nextCoins = coins - costAmount;
+      setCoins(nextCoins);
     } else {
       if (gems < costAmount) return;
-      setGems((prev) => prev - costAmount);
+      nextGems = gems - costAmount;
+      setGems(nextGems);
     }
 
     const count = packName.includes('Mega') ? 3 : packName.includes('Prime') ? 1 : 2;
@@ -1558,24 +1612,72 @@ export default function App() {
         : packName.includes('Ultimate')
           ? 20
           : 10;
-    const eligible = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && p.ovr >= guaranteedOvr);
+    const eligible = PLAYERS_DATABASE.filter(
+      (p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= guaranteedOvr
+    );
     const pulled: Player[] = [];
+    const newItems: InventoryItem[] = [];
+    const nowTs = Date.now();
     for (let i = 0; i < count; i++) {
       const randP = eligible[Math.floor(Math.random() * eligible.length)];
+      if (!randP) continue;
       pulled.push(randP);
-      setUserInventory((prev) => [
-        ...prev,
-        {
-          instanceId: `pack_${Date.now()}_${i}_${Math.random()}`,
-          playerId: randP.id,
-          level: 1,
-          rank: 0
-        }
-      ]);
+      newItems.push({
+        instanceId: `pack_${nowTs}_${i}_${Math.random()}`,
+        playerId: randP.id,
+        level: 1,
+        rank: 0
+      });
     }
 
-    setShards((prev) => prev + bonusShards);
+    const nextInventory = [...userInventory, ...newItems];
+    const nextShards = shards + bonusShards;
+    if (newItems.length > 0) {
+      setUserInventory(nextInventory);
+    }
+    setShards(nextShards);
     setPackModalData({ packName, players: pulled, bonusShards });
+
+    localStorage.setItem('fc_coins', nextCoins.toString());
+    localStorage.setItem('fc_gems', nextGems.toString());
+    localStorage.setItem('fc_shards', nextShards.toString());
+    localStorage.setItem('fc_inventory', JSON.stringify(nextInventory));
+    if (!isGuest && currentUsername && cloudHydratedRef.current) {
+      void syncUserProfileToCloud(currentUsername, {
+        ovr: teamOvr,
+        coins: nextCoins,
+        gems: nextGems,
+        shards: nextShards,
+        rankUpPoints,
+        playstylePoints,
+        vouchers,
+        lastDailyRewardDate,
+        dailyLoginStreak,
+        christmasProgress,
+        christmasGiftClaimCount,
+        signatureBoxProgress: signatureBoxProgressRef.current,
+        inventory: nextInventory,
+        startingXI: squad.positions,
+        bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+        formation: squad.formation || DEFAULT_FORMATION_ID,
+        selectedFormation: squad.formation || DEFAULT_FORMATION_ID,
+        quests,
+        divisionRank,
+        h2hStars,
+        vsaStars,
+        totalStars: h2hStars + vsaStars,
+        highestH2hTierIndex,
+        highestVsaTierIndex,
+        h2hWinStreak,
+        vsaWinStreak,
+        draftPity,
+        claimedSignings,
+        fomoPoints,
+        claimedFpMilestones,
+        ownedBadges,
+        equippedBadgeId,
+      });
+    }
   };
 
   const handleClaimStarSigning = (
@@ -1591,7 +1693,7 @@ export default function App() {
       };
     }
     const player = PLAYERS_DATABASE.find((p) => p.id === offer.playerId);
-    if (!player) {
+    if (!player || player.isSignatureExclusive) {
       return { success: false, reason: 'Featured player unavailable.' };
     }
 
@@ -1676,6 +1778,7 @@ export default function App() {
         dailyLoginStreak,
         christmasProgress,
         christmasGiftClaimCount,
+        signatureBoxProgress: signatureBoxProgressRef.current,
         inventory: userInventory,
         startingXI: squad.positions,
         bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
@@ -1704,6 +1807,152 @@ export default function App() {
   claimedFpMilestonesRef.current = claimedFpMilestones;
   const fomoPointsRef = useRef<number>(fomoPoints);
   fomoPointsRef.current = fomoPoints;
+  const signatureBoxProgressRef = useRef<SignatureBoxProgress>(signatureBoxProgress);
+  signatureBoxProgressRef.current = signatureBoxProgress;
+
+  const handleDraftSignatureBox = (): {
+    ok: boolean;
+    error?: string;
+    outcome?: SignatureDraftOutcome;
+  } => {
+    const currentProgress = signatureBoxProgressRef.current;
+    const claimedSet = new Set(currentProgress.claimedSlotIds);
+    const remainingSlots = YASHIN_SIGNATURE_BOX_SLOTS.filter((s) => !claimedSet.has(s.id));
+    if (remainingSlots.length === 0) {
+      return { ok: false, error: 'All 10 Signature Box rewards have already been claimed!' };
+    }
+
+    const cost = getNextSignatureDraftCost(claimedSet.size);
+    if (cost === null) {
+      return { ok: false, error: 'All 10 Signature Box rewards have already been claimed!' };
+    }
+
+    const currentFp = fomoPointsRef.current;
+    if (currentFp < cost) {
+      return {
+        ok: false,
+        error: `Need ${(cost - currentFp).toLocaleString()} more FOMO Points (FP).`,
+      };
+    }
+
+    const chosen = remainingSlots[Math.floor(Math.random() * remainingSlots.length)];
+    const nextFp = currentFp - cost;
+    const nextProgress: SignatureBoxProgress = {
+      claimedSlotIds: [...currentProgress.claimedSlotIds, chosen.id],
+      lastClaimedAt: Date.now(),
+    };
+
+    fomoPointsRef.current = nextFp;
+    signatureBoxProgressRef.current = nextProgress;
+    setFomoPoints(nextFp);
+    setSignatureBoxProgress(nextProgress);
+
+    let awardedPlayer: Player | undefined;
+    let nextInventory = userInventory;
+    let nextCoins = coins;
+    let nextGems = gems;
+    let nextPp = playstylePoints;
+    let nextRankUp = rankUpPoints;
+
+    if (chosen.kind === 'signature_icon') {
+      const yashinWithAlt: Player = {
+        ...LEV_YASHIN_SIGNATURE,
+        altPositions:
+          LEV_YASHIN_SIGNATURE.altPositions ?? getPlayerAltPositions(LEV_YASHIN_SIGNATURE),
+      };
+      awardedPlayer = yashinWithAlt;
+      const newInvItem: InventoryItem = {
+        instanceId: `sig_yashin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        playerId: yashinWithAlt.id,
+        level: 1,
+        rank: 0,
+      };
+      nextInventory = [newInvItem, ...userInventory];
+      setUserInventory(nextInventory);
+    } else if (chosen.kind === 'elite_pack') {
+      const minOvr = chosen.packOvrMin ?? 116;
+      const maxOvr = chosen.packOvrMax ?? 120;
+      const pool = PLAYERS_DATABASE.filter(
+        (p) => !p.isSignatureExclusive && !p.starSigningExclusive && p.ovr >= minOvr && p.ovr <= maxOvr
+      );
+      if (pool.length > 0) {
+        const picked = pool[Math.floor(Math.random() * pool.length)];
+        const pickedWithAlt: Player = {
+          ...picked,
+          altPositions: picked.altPositions ?? getPlayerAltPositions(picked),
+        };
+        awardedPlayer = pickedWithAlt;
+        const newInvItem: InventoryItem = {
+          instanceId: `sig_pack_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          playerId: pickedWithAlt.id,
+          level: 1,
+          rank: 0,
+        };
+        nextInventory = [newInvItem, ...userInventory];
+        setUserInventory(nextInventory);
+      }
+    } else if (chosen.kind === 'playstyle_points') {
+      nextPp = playstylePoints + (chosen.ppAmount ?? 100);
+      setPlaystylePoints(nextPp);
+    } else if (chosen.kind === 'rank_up_points') {
+      nextRankUp = rankUpPoints + (chosen.rankUpAmount ?? 500);
+      setRankUpPoints(nextRankUp);
+    } else if (chosen.kind === 'coins_gems') {
+      nextCoins = coins + (chosen.coinsAmount ?? 0);
+      nextGems = gems + (chosen.gemsAmount ?? 0);
+      if (chosen.coinsAmount) setCoins(nextCoins);
+      if (chosen.gemsAmount) setGems(nextGems);
+    }
+
+    localStorage.setItem('fc_fomo_points', nextFp.toString());
+    localStorage.setItem('fc_signature_box_progress', JSON.stringify(nextProgress));
+    if (!isGuest && currentUsername && cloudHydratedRef.current) {
+      void syncUserProfileToCloud(currentUsername, {
+        ovr: teamOvr,
+        coins: nextCoins,
+        gems: nextGems,
+        shards,
+        rankUpPoints: nextRankUp,
+        playstylePoints: nextPp,
+        vouchers,
+        lastDailyRewardDate,
+        dailyLoginStreak,
+        christmasProgress,
+        christmasGiftClaimCount,
+        signatureBoxProgress: nextProgress,
+        inventory: nextInventory,
+        startingXI: squad.positions,
+        bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+        formation: squad.formation || DEFAULT_FORMATION_ID,
+        selectedFormation: squad.formation || DEFAULT_FORMATION_ID,
+        quests,
+        divisionRank,
+        h2hStars,
+        vsaStars,
+        totalStars: h2hStars + vsaStars,
+        highestH2hTierIndex,
+        highestVsaTierIndex,
+        h2hWinStreak,
+        vsaWinStreak,
+        draftPity,
+        claimedSignings,
+        fomoPoints: nextFp,
+        claimedFpMilestones,
+        ownedBadges,
+        equippedBadgeId,
+      });
+    }
+
+    return {
+      ok: true,
+      outcome: {
+        slot: chosen,
+        costPaid: cost,
+        claimedCountAfter: nextProgress.claimedSlotIds.length,
+        awardedPlayer,
+      },
+    };
+  };
 
   const handleClaimFpMilestone = (milestone: number) => {
     const totalStars = (h2hStars || 0) + (vsaStars || 0);
@@ -1828,6 +2077,7 @@ export default function App() {
             dailyLoginStreak={dailyLoginStreak}
             dailyRewardClaimed={dailyRewardClaimedToday}
             onClaimDailyReward={handleClaimDailyReward}
+            signatureBoxProgress={signatureBoxProgress}
             rejoinMatch={
               rejoinRoom
                 ? ({
@@ -1888,6 +2138,17 @@ export default function App() {
             onPerformDraft={handlePerformDraft}
             onExchangeCards={handleExchangeCards}
             onGoToMyClub={() => setCurrentScreen('myclub')}
+            onOpenSignatureBox={() => setCurrentScreen('signature_box')}
+            onBack={() => setCurrentScreen('home')}
+          />
+        )}
+        {currentScreen === 'signature_box' && (
+          <SignatureBoxScreen
+            fomoPoints={fomoPoints}
+            progress={signatureBoxProgress}
+            onDraftSignatureBox={handleDraftSignatureBox}
+            onOpenVoucherDraft={() => setCurrentScreen('draft')}
+            onGoToMyClub={() => setCurrentScreen('myclub')}
             onBack={() => setCurrentScreen('home')}
           />
         )}
@@ -1899,7 +2160,7 @@ export default function App() {
             coins={coins}
             rankUpPoints={rankUpPoints}
             playstylePoints={playstylePoints}
-            playersDb={PLAYERS_DATABASE}
+            playersDb={ALL_PLAYERS_CATALOG}
             userInventory={userInventory}
             ownedBadges={ownedBadges}
             equippedBadgeId={equippedBadgeId}
@@ -1984,6 +2245,8 @@ export default function App() {
             fomoPoints={fomoPoints}
             ownedBadges={ownedBadges}
             equippedBadgeId={equippedBadgeId}
+            signatureBoxProgress={signatureBoxProgress}
+            onOpenSignatureBox={() => setCurrentScreen('signature_box')}
             onOpenPack={handleOpenPack}
             onBuyVouchers={(costGems, count) => {
               if (gems < costGems) return;

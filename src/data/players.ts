@@ -1,6 +1,8 @@
 import { Player } from '../types';
 import { getPlayerAltPositions } from '../utils/teamOvr';
 
+const WIKI_BASE = 'https://wikimedia.org';
+
 export interface PlayerPortraitMeta {
   imageUrl: string;
   imageCredit: string;
@@ -142,6 +144,10 @@ export const PLAYER_PORTRAIT_META: Record<string, PlayerPortraitMeta> = {
   "Lautaro Martínez": {
     "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e9/Lautaro_Martinez_Argentina_v_Spain_19_July_2026-049_%28cropped%29.jpg/500px-Lautaro_Martinez_Argentina_v_Spain_19_July_2026-049_%28cropped%29.jpg",
     "imageCredit": "Bryan Berlin · CC BY-SA 4.0"
+  },
+  "Lev Yashin": {
+    "imageUrl": WIKI_BASE + "/wikipedia/commons/thumb/a/af/Lev_Yashin_1966.jpg/500px-Lev_Yashin_1966.jpg",
+    "imageCredit": "Lev Yashin (1966) • Public Domain via Wikimedia Commons"
   },
   "Lionel Messi": {
     "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c8/Leo_Messi_Argentina_v_Egypt_7_July_2026-1.jpg/500px-Leo_Messi_Argentina_v_Egypt_7_July_2026-1.jpg",
@@ -1548,6 +1554,42 @@ export const PLAYERS_DATABASE: Player[] = RAW_PLAYERS_DATABASE.map((player) => {
     imageCredit: portrait.imageCredit,
   };
 });
+
+export const LEV_YASHIN_SIGNATURE: Player = {
+  id: 'p_sig_yashin_124',
+  name: 'Lev Yashin',
+  shortName: 'Yashin',
+  position: 'GK',
+  altPositions: [],
+  ovr: 124,
+  rarity: 'Icon',
+  club: 'Dynamo Moscow',
+  league: 'Signature Icons',
+  nation: 'Soviet Union / Russia',
+  pace: 91,
+  shooting: 40,
+  passing: 90,
+  dribbling: 88,
+  defending: 100,
+  physical: 97,
+  skillMoves: 1,
+  weakFoot: 4,
+  marketValue: 99000000,
+  isSignatureExclusive: true,
+  playStyles: [
+    { id: 'anticipate', tier: 'gold' },
+    { id: 'bruiser', tier: 'silver' },
+  ],
+  imageUrl: WIKI_BASE + '/wikipedia/commons/thumb/a/af/Lev_Yashin_1966.jpg/500px-Lev_Yashin_1966.jpg',
+  imageCredit: 'Lev Yashin (1966) • Public Domain via Wikimedia Commons',
+};
+
+export const SIGNATURE_EXCLUSIVE_PLAYERS: Player[] = [LEV_YASHIN_SIGNATURE];
+
+export const ALL_PLAYERS_CATALOG: Player[] = [
+  ...PLAYERS_DATABASE,
+  ...SIGNATURE_EXCLUSIVE_PLAYERS,
+];
 
 const FEATURED_SIGNING_GALLERY_ITEMS: {
   id: string;

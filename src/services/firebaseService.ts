@@ -36,6 +36,7 @@ import {
 import { ALL_PLAYSTYLE_IDS, STARTER_PLAYSTYLE_POINTS } from '../data/playStyles';
 import { getDivisionFromStars, migrateLegacyFansToStars } from '../utils/divisionRivals';
 import { createEmptyChristmasProgress, normalizeChristmasProgress } from '../utils/christmasEvent';
+import { createEmptySignatureBoxProgress, normalizeSignatureBoxProgress } from '../utils/signatureBox';
 import { INITIAL_QUESTS } from '../data/players';
 
 const OWNER_USERNAMES = new Set(['owner', 'admin', 'abgcomp', 'abgcomp123', 'fomo27', 'creator']);
@@ -401,6 +402,11 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
       typeof raw.christmasGiftClaimCount === 'number' && Number.isFinite(raw.christmasGiftClaimCount)
         ? Math.max(0, Math.floor(raw.christmasGiftClaimCount))
         : 0,
+    signatureBoxProgress: normalizeSignatureBoxProgress(
+      raw.signatureBoxProgress && typeof raw.signatureBoxProgress === 'object'
+        ? (raw.signatureBoxProgress as CloudUserProfile['signatureBoxProgress'])
+        : undefined
+    ),
     isOwner: raw.isOwner === true || raw.role === 'owner' || isClubOwner(username),
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
   };
@@ -466,6 +472,7 @@ export async function createCloudAccount(
       dailyLoginStreak: seed.dailyLoginStreak ?? 0,
       christmasProgress: seed.christmasProgress ?? createEmptyChristmasProgress(),
       christmasGiftClaimCount: seed.christmasGiftClaimCount ?? 0,
+      signatureBoxProgress: normalizeSignatureBoxProgress(seed.signatureBoxProgress),
       isOwner: isClubOwner(check.clean, seed.isOwner),
       updatedAt: now,
     };
@@ -477,6 +484,7 @@ export async function createCloudAccount(
         ...seed,
         inventory: cleanInv,
         lineupPlaystyleLevels,
+        signatureBoxProgress: record.signatureBoxProgress,
         username: check.clean,
         passwordHash: digest,
         isOwner: isClubOwner(check.clean, seed.isOwner),
@@ -579,6 +587,9 @@ export async function syncUserProfileToCloud(
       dailyLoginStreak: data.dailyLoginStreak ?? 0,
       christmasProgress: data.christmasProgress ?? createEmptyChristmasProgress(),
       christmasGiftClaimCount: data.christmasGiftClaimCount ?? 0,
+      signatureBoxProgress: data.signatureBoxProgress
+        ? normalizeSignatureBoxProgress(data.signatureBoxProgress)
+        : createEmptySignatureBoxProgress(),
       updatedAt: Date.now(),
     });
   } catch {

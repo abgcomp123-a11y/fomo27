@@ -7,7 +7,7 @@ import {
   Squad,
   VsaOnlineConfig,
 } from '../types';
-import { PLAYERS_DATABASE } from '../data/players';
+import { ALL_PLAYERS_CATALOG } from '../data/players';
 import { TeamOvrBreakdown, resolveSquadLineup } from '../utils/teamOvr';
 import { formatChristmasExpiryBadge, getDailyChristmasSchedule } from '../utils/christmasEvent';
 import {
@@ -153,7 +153,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
         const guestName = room.guest || room.awayUsername;
         const isReadyStatus = room.status === 'playing' || room.status === 'active';
         if (isReadyStatus && guestName && !launchedRef.current) {
-          const fallbackOppLineup = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+          const fallbackOppLineup = resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
           const oppLineup =
             Array.isArray(room.awayLineup) && room.awayLineup.length > 0
               ? room.awayLineup
@@ -343,7 +343,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     setH2hPanel('quick');
     launchedRef.current = false;
 
-    const myLineup = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+    const myLineup = resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
     const res = await findOrCreateQuickMatch(currentUsername, teamOvr, myLineup);
     setBusy(false);
 
@@ -389,7 +389,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     setBusy(true);
     launchedRef.current = false;
 
-    const myLineup = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+    const myLineup = resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
     const res = await createFriendMatchRoom(currentUsername, teamOvr, myLineup);
     setBusy(false);
 
@@ -418,7 +418,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
     setBusy(true);
     launchedRef.current = false;
 
-    const myLineup = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+    const myLineup = resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
     const res = await joinFriendMatchRoom(cleanCode, currentUsername, teamOvr, myLineup);
     setBusy(false);
 

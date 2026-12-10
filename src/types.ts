@@ -59,6 +59,7 @@ export interface Player {
   imageUrl?: string;
   imageCredit?: string;
   starSigningExclusive?: boolean;
+  isSignatureExclusive?: boolean;
   playStyles?: PlayerPlayStyle[];
 }
 
@@ -142,7 +143,22 @@ export interface DivisionRank {
   vsaStars?: number;
 }
 
-export type ScreenType = 'home' | 'draft' | 'myclub' | 'play' | 'christmas' | 'market' | 'store' | 'quests' | 'signings';
+export type ScreenType =
+  | 'home'
+  | 'draft'
+  | 'signature_box'
+  | 'myclub'
+  | 'play'
+  | 'christmas'
+  | 'market'
+  | 'store'
+  | 'quests'
+  | 'signings';
+
+export interface SignatureBoxProgress {
+  claimedSlotIds: string[];
+  lastClaimedAt?: number;
+}
 
 export type ChristmasSkillGameId = 'shoot_1v1' | 'pass_2v1' | 'free_kick';
 export type ChristmasMatchScenarioId = 'up_1_0_30' | 'down_0_1_0' | 'tied_0_0_60';
@@ -378,6 +394,7 @@ export interface CloudUserProfile {
   dailyLoginStreak?: number;
   christmasProgress?: ChristmasDailyProgress;
   christmasGiftClaimCount?: number;
+  signatureBoxProgress?: SignatureBoxProgress;
   isOwner?: boolean;
   updatedAt: number;
 }

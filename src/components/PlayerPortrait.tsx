@@ -45,18 +45,62 @@ const StylizedSilhouette: React.FC<{ rarity: Rarity }> = ({ rarity }) => {
   );
 };
 
+const wikiSummaryPortraitCache = new Map<string, string | null>();
+
 export const PlayerPortrait: React.FC<PlayerPortraitProps> = ({
   player,
   size = 'md',
   showCredit = true,
   className = '',
 }) => {
+  const [activeImgSrc, setActiveImgSrc] = useState<string | undefined>(player.imageUrl);
+  const [attemptedSummaryFallback, setAttemptedSummaryFallback] = useState(false);
   const [wikiError, setWikiError] = useState(false);
   const [showAttribution, setShowAttribution] = useState(false);
 
   useEffect(() => {
+    setActiveImgSrc(player.imageUrl);
+    setAttemptedSummaryFallback(false);
     setWikiError(false);
-  }, [player.imageUrl]);
+  }, [player.imageUrl, player.name]);
+
+  const handleImageError = async () => {
+    if (!attemptedSummaryFallback && player.name) {
+      setAttemptedSummaryFallback(true);
+      const cacheKey = player.name.trim();
+      if (wikiSummaryPortraitCache.has(cacheKey)) {
+        const cached = wikiSummaryPortraitCache.get(cacheKey);
+        if (cached && cached !== activeImgSrc) {
+          setActiveImgSrc(cached);
+          return;
+        }
+        setWikiError(true);
+        return;
+      }
+
+      try {
+        const slug = encodeURIComponent(cacheKey.replace(/\s+/g, '_'));
+        const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            thumbnail?: { source?: string };
+            originalimage?: { source?: string };
+          };
+          const fallbackUrl = data?.thumbnail?.source || data?.originalimage?.source || null;
+          wikiSummaryPortraitCache.set(cacheKey, fallbackUrl);
+          if (fallbackUrl && fallbackUrl !== activeImgSrc) {
+            setActiveImgSrc(fallbackUrl);
+            return;
+          }
+        } else {
+          wikiSummaryPortraitCache.set(cacheKey, null);
+        }
+      } catch {
+        wikiSummaryPortraitCache.set(cacheKey, null);
+      }
+    }
+    setWikiError(true);
+  };
 
   const defaultSize = {
     xs: 'w-8 h-8',
@@ -71,13 +115,15 @@ export const PlayerPortrait: React.FC<PlayerPortraitProps> = ({
     <div
       className={`relative flex items-end justify-center overflow-visible ${sizeClass} ${className}`}
     >
-      {player.imageUrl && !wikiError ? (
+      {activeImgSrc && !wikiError ? (
         <img
-          src={player.imageUrl}
+          src={activeImgSrc}
           alt={player.name}
           loading="lazy"
           referrerPolicy="no-referrer"
-          onError={() => setWikiError(true)}
+          onError={() => {
+            void handleImageError();
+          }}
           className="w-full h-full object-cover object-top [mask-image:linear-gradient(to_bottom,black_80%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_80%,transparent_100%)] select-none pointer-events-none"
         />
       ) : (

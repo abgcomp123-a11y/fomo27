@@ -51,7 +51,10 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         listing,
         player: playerMap.get(listing.playerId)
       }))
-      .filter((entry): entry is { listing: MarketListing; player: Player } => Boolean(entry.player))
+      .filter(
+        (entry): entry is { listing: MarketListing; player: Player } =>
+          Boolean(entry.player) && !entry.player!.isSignatureExclusive
+      )
       .sort((a, b) => b.player.ovr - a.player.ovr || b.listing.listedAt - a.listing.listedAt);
   }, [marketListings, playerMap]);
 
@@ -63,8 +66,9 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     const q = sellQuery.trim().toLowerCase();
     return userInventory
       .map((item) => ({ item, player: playerMap.get(item.playerId) }))
-      .filter((entry): entry is { item: InventoryItem; player: Player } =>
-        Boolean(entry.player)
+      .filter(
+        (entry): entry is { item: InventoryItem; player: Player } =>
+          Boolean(entry.player) && !entry.player!.isSignatureExclusive
       )
       .filter(({ player }) => {
         if (!q) return true;

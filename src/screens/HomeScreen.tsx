@@ -3,11 +3,13 @@ import {
   BADGE_STORE_EXPIRES_AT,
   CLUB_BADGES,
   ScreenType,
+  SignatureBoxProgress,
   Squad,
   WINTER_BADGE_ID,
 } from '../types';
 import { TeamOvrBreakdown } from '../utils/teamOvr';
 import { formatChristmasExpiryBadge } from '../utils/christmasEvent';
+import { getNextSignatureDraftCost, YASHIN_SIGNATURE_BOX_SLOTS } from '../utils/signatureBox';
 import { IconicMomentsModal } from '../components/IconicMomentsModal';
 import {
   Shield,
@@ -41,6 +43,7 @@ interface HomeScreenProps {
   dailyLoginStreak: number;
   dailyRewardClaimed: boolean;
   onClaimDailyReward: () => boolean;
+  signatureBoxProgress?: SignatureBoxProgress;
   rejoinMatch?: HomeRejoinBannerInfo | null;
   rejoinBusy?: boolean;
   onRejoinMatch?: () => void;
@@ -56,6 +59,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   dailyLoginStreak,
   dailyRewardClaimed,
   onClaimDailyReward,
+  signatureBoxProgress,
   rejoinMatch = null,
   rejoinBusy = false,
   onRejoinMatch,
@@ -87,6 +91,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const badgeMsLeft = Math.max(0, BADGE_STORE_EXPIRES_AT - nowMs);
   const badgeDaysLeft = Math.floor(badgeMsLeft / (1000 * 60 * 60 * 24));
   const christmasExpiry = formatChristmasExpiryBadge(nowMs);
+  const sigClaimedCount = signatureBoxProgress?.claimedSlotIds?.length ?? 0;
+  const sigTotalSlots = YASHIN_SIGNATURE_BOX_SLOTS.length;
+  const sigNextCost = getNextSignatureDraftCost(sigClaimedCount);
 
   return (
     <div className="w-full max-w-7xl mx-auto px-3 sm:px-5 py-2.5 flex flex-col gap-2.5 md:h-[calc(100dvh-7.25rem)] md:overflow-hidden relative animate-in fade-in duration-300">
@@ -283,24 +290,28 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
             {/* 3 Interactive Showcase Sub-Cards inside Featureds */}
             <div className="relative z-10 grid grid-cols-3 gap-2 sm:gap-3 flex-1 items-stretch">
-              {/* Signature Boxes (Draft) */}
+              {/* Signature Boxes (#1: 124 OVR Lev Yashin) */}
               <button
                 type="button"
-                onClick={() => onNavigate('draft')}
-                className="rounded-2xl bg-gradient-to-b from-amber-950/60 via-slate-900/95 to-slate-950 border border-amber-400/60 hover:border-amber-300 p-2.5 sm:p-3 flex flex-col items-center justify-between text-center transition-all hover:scale-[1.02] cursor-pointer"
+                onClick={() => onNavigate('signature_box')}
+                className="rounded-2xl bg-gradient-to-b from-amber-950/65 via-slate-900/95 to-slate-950 border border-amber-400/70 hover:border-amber-300 p-2.5 sm:p-3 flex flex-col items-center justify-between text-center shadow-[0_0_18px_rgba(251,191,36,0.2)] transition-all hover:scale-[1.02] cursor-pointer"
               >
                 <span className="text-[9px] font-black uppercase tracking-wider text-amber-300">
                   Signature Boxes
                 </span>
-                <div className="flex items-center justify-center gap-1 my-1">
-                  <span className="px-1.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/60 text-xs font-black font-mono text-amber-300">
-                    124
-                  </span>
-                  <span className="px-1.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/60 text-xs font-black font-mono text-cyan-300">
-                    123
+                <div className="flex flex-col items-center justify-center gap-0.5 my-1">
+                  <span className="text-lg leading-none">🕷️</span>
+                  <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/60 text-xs font-black font-mono text-amber-200">
+                    124 Yashin
                   </span>
                 </div>
-                <span className="text-[10px] font-bold text-slate-300">Voucher Draft</span>
+                <span className="text-[9px] font-black text-emerald-300">
+                  {sigNextCost === 0
+                    ? 'FREE 1st DRAFT'
+                    : sigNextCost === null
+                      ? `CLAIMED ${sigTotalSlots}/${sigTotalSlots} ✓`
+                      : `${sigClaimedCount}/${sigTotalSlots} · ${sigNextCost} FP`}
+                </span>
               </button>
 
               {/* ❄️ Winter Badge (200 FP — 35-Day Exclusive) */}

@@ -15,7 +15,7 @@ import {
   BADGE_STORE_EXPIRES_AT,
 } from '../types';
 import { getPlayStyleTier, getPlayerPlayStyles } from '../data/playStyles';
-import { PLAYERS_DATABASE } from '../data/players';
+import { ALL_PLAYERS_CATALOG } from '../data/players';
 import { ALL_FORMATIONS, BENCH_SLOT_COUNT, buildAiOpponentLineup, getPositionCategory } from '../data/formations';
 import { getRankedPlayer, resolveSquadLineup } from '../utils/teamOvr';
 import { CHRISTMAS_MATCH_SCENARIOS, buildWinterAllStarsLineup } from '../utils/christmasEvent';
@@ -714,7 +714,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       .filter((id): id is string => Boolean(id));
 
     const toBenchSlot = (inv: InventoryItem): HalftimeBenchSlot | null => {
-      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      const p = ALL_PLAYERS_CATALOG.find((item) => item.id === inv.playerId);
       if (!p) return null;
       const ranked = getRankedPlayer(p, inv.rank ?? 0, inv.level);
       return {
@@ -921,7 +921,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     };
 
     // 7. Spawn 11v11 Teams from Active My Club Squad (or Online Opponent Lineup)
-    const localSpecs: MatchPlayerSpec[] = resolveSquadLineup(squad, userInventory, PLAYERS_DATABASE);
+    const localSpecs: MatchPlayerSpec[] = resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
     const mirrorSpecs = (specs: MatchPlayerSpec[]): MatchPlayerSpec[] =>
       specs.map((sp) => ({ ...sp, hx: -sp.hx, hz: -sp.hz }));
 

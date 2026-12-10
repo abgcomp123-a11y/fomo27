@@ -28,6 +28,7 @@ interface DraftScreenProps {
     rewardType: 'shards' | 'vouchers'
   ) => { gained: number; exchangedCount: number };
   onGoToMyClub: () => void;
+  onOpenSignatureBox?: () => void;
   onBack: () => void;
 }
 
@@ -41,6 +42,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
   onPerformDraft,
   onExchangeCards,
   onGoToMyClub,
+  onOpenSignatureBox,
   onBack
 }) => {
   const [revealResults, setRevealResults] = useState<DraftPullResult[] | null>(null);
@@ -53,21 +55,21 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
   const poolAPlayers = useMemo(
     () =>
       playersDb
-        .filter((p) => !p.starSigningExclusive && p.ovr >= 122 && p.ovr <= 124)
+        .filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 122 && p.ovr <= 124)
         .sort((a, b) => b.ovr - a.ovr),
     [playersDb]
   );
   const poolBPlayers = useMemo(
     () =>
       playersDb
-        .filter((p) => !p.starSigningExclusive && p.ovr >= 118 && p.ovr <= 121)
+        .filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 118 && p.ovr <= 121)
         .sort((a, b) => b.ovr - a.ovr),
     [playersDb]
   );
   const poolCPlayers = useMemo(
     () =>
       playersDb
-        .filter((p) => !p.starSigningExclusive && p.ovr >= 108 && p.ovr <= 117)
+        .filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 108 && p.ovr <= 117)
         .sort((a, b) => b.ovr - a.ovr),
     [playersDb]
   );
@@ -217,6 +219,15 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+          {onOpenSignatureBox && (
+            <button
+              onClick={onOpenSignatureBox}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/60 text-xs font-black text-amber-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <span>🕷️</span>
+              124 Yashin Box
+            </button>
+          )}
           <button
             onClick={() => setShowPoolsModal(true)}
             className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"

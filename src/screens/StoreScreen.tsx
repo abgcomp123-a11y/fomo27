@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ShoppingBag, Coins, Gem, Flame, Cpu, Ticket, Snowflake, Clock, CheckCircle2, Lock, Sparkles } from 'lucide-react';
-import { BADGE_STORE_EXPIRES_AT, CLUB_BADGES, WINTER_BADGE_ID } from '../types';
+import { BADGE_STORE_EXPIRES_AT, CLUB_BADGES, SignatureBoxProgress, WINTER_BADGE_ID } from '../types';
+import { getNextSignatureDraftCost, YASHIN_SIGNATURE_BOX_SLOTS } from '../utils/signatureBox';
 
 interface StoreScreenProps {
   coins: number;
@@ -8,6 +9,8 @@ interface StoreScreenProps {
   fomoPoints?: number;
   ownedBadges?: string[];
   equippedBadgeId?: string | null;
+  signatureBoxProgress?: SignatureBoxProgress;
+  onOpenSignatureBox?: () => void;
   onOpenPack: (packName: string, costType: 'coins' | 'gems', costAmount: number, guaranteedOvr: number) => void;
   onBuyVouchers: (costGems: number, count: number) => void;
   onBuyBadge?: (badgeId: string, costFp: number) => void;
@@ -30,6 +33,8 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
   fomoPoints = 0,
   ownedBadges = [],
   equippedBadgeId = null,
+  signatureBoxProgress,
+  onOpenSignatureBox,
   onOpenPack,
   onBuyVouchers,
   onBuyBadge,
@@ -51,6 +56,9 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
   const ownsWinterBadge = ownedBadges.includes(WINTER_BADGE_ID);
   const isWinterEquipped = equippedBadgeId === WINTER_BADGE_ID;
   const canAffordWinterBadge = fomoPoints >= winterBadge.costFp;
+  const sigClaimedCount = signatureBoxProgress?.claimedSlotIds?.length ?? 0;
+  const sigTotalSlots = YASHIN_SIGNATURE_BOX_SLOTS.length;
+  const sigNextCost = getNextSignatureDraftCost(sigClaimedCount);
 
   const packs = [
     {
@@ -99,7 +107,7 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
       name: 'Ultimate Coin Pack',
       description: 'Contains 2 elite players guaranteed 122+ OVR',
       costType: 'coins' as const,
-      costAmount: 100000,
+      costAmount: 1000000,
       guaranteedOvr: 122,
       bonusShards: 20,
       color: 'from-yellow-950/60 via-slate-900 to-slate-900 border-yellow-500/50'
@@ -269,6 +277,54 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 🕷️ Signature Box #1: 124 OVR Lev Yashin ("The Black Spider") */}
+      {onOpenSignatureBox && (
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#191105] via-[#0e1526] to-[#080d18] border-2 border-amber-400/70 p-4 sm:p-5 shadow-[0_0_32px_rgba(251,191,36,0.2)]">
+          <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-amber-400/12 blur-3xl pointer-events-none" />
+          <div className="relative flex flex-col md:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 text-center sm:text-left flex-col sm:flex-row">
+              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-500/25 via-slate-900 to-black border border-amber-400/70 flex flex-col items-center justify-center shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.3)]">
+                <span className="text-2xl leading-none">🕷️</span>
+                <span className="text-[10px] font-black font-mono text-amber-300 mt-0.5">124 GK</span>
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-black uppercase tracking-wider">
+                    Signature Box #1 · Exclusive
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[10px] font-black font-mono">
+                    {sigClaimedCount}/{sigTotalSlots} Claimed
+                  </span>
+                </div>
+                <h3 className="text-lg sm:text-xl font-black text-white mt-1">
+                  124 OVR Lev Yashin — &quot;The Black Spider&quot;
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  One-time-only 10-reward FOMO Points Box (0 → 90 FP step-up). Guaranteed Lev Yashin within 10 drafts — never available in Packs, Market, or Star Signings!
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col items-center md:items-end gap-1.5 shrink-0 w-full md:w-auto">
+              <span className="text-[11px] font-mono font-black text-amber-300">
+                {sigNextCost === 0
+                  ? 'Draw #1: FREE (0 FP)!'
+                  : sigNextCost === null
+                    ? 'ALL 10 REWARDS CLAIMED ✓'
+                    : `Next Draft: ${sigNextCost} 🔥 FP`}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenSignatureBox}
+                className="w-full md:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(251,191,36,0.4)] transition-all cursor-pointer active:scale-95"
+              >
+                {sigNextCost === null ? 'View Completed Box ✓' : 'Open Signature Box'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 my-auto">
         {packs.map((pack) => {

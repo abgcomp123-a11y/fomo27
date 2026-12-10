@@ -75,7 +75,10 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
         offer,
         player: playersDb.find((p) => p.id === offer.playerId)
       }))
-      .filter((entry): entry is { offer: StarSigningOffer; player: Player } => Boolean(entry.player));
+      .filter(
+        (entry): entry is { offer: StarSigningOffer; player: Player } =>
+          Boolean(entry.player) && !entry.player!.isSignatureExclusive
+      );
   }, [galleryOffers, playersDb]);
 
   const availableClubs = useMemo(
@@ -98,7 +101,7 @@ export const StarSigningsScreen: React.FC<StarSigningsScreenProps> = ({
       .filter((inv) => !equippedIds.has(inv.instanceId))
       .map((inv) => {
         const player = playersDb.find((p) => p.id === inv.playerId);
-        if (!player) return null;
+        if (!player || player.isSignatureExclusive) return null;
         const effectiveOvr = player.ovr + (inv.level - 1) + (inv.rank ?? 0);
         return {
           ...inv,
