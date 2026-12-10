@@ -22,6 +22,10 @@ import {
   PlayStyleId,
   PlayStyleLevelsMap,
   MatchRewardSummary,
+  BADGE_STORE_EXPIRES_AT,
+  WINTER_BADGE_ID,
+  ChristmasDailyProgress,
+  ChristmasMatchChallenge,
 } from './types';
 import { PLAYERS_DATABASE, STARTER_SQUAD_IDS, INITIAL_QUESTS, STAR_SIGNINGS_GALLERY } from './data/players';
 import {
@@ -49,6 +53,7 @@ import {
   computeSquadOvrBreakdown,
   getActiveSquadNormalizedNames,
   getNextRankCost,
+  getPlayerAltPositions,
   MAX_PLAYER_RANK,
   normalizePlayerName,
   remapSquadToFormation,
@@ -75,6 +80,7 @@ import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
 import { AuthScreen } from './components/AuthScreen';
 import { OwnerStudioModal } from './components/OwnerStudioModal';
+import { SettingsCreditsModal } from './components/SettingsCreditsModal';
 import { HomeScreen, HomeRejoinBannerInfo } from './screens/HomeScreen';
 import { DraftScreen } from './screens/DraftScreen';
 import { MyClubScreen } from './screens/MyClubScreen';
@@ -83,8 +89,16 @@ import { MarketScreen } from './screens/MarketScreen';
 import { StoreScreen } from './screens/StoreScreen';
 import { StarSigningsScreen, getShardConvertValue } from './screens/StarSigningsScreen';
 import { QuestsScreen } from './screens/QuestsScreen';
+import { ChristmasEventScreen } from './screens/ChristmasEventScreen';
 import { PackOpeningModal } from './components/PackOpeningModal';
 import { MatchEngine } from './components/MatchEngine';
+import {
+  ChristmasGiftReward,
+  createEmptyChristmasProgress,
+  getChristmasGiftRewardForClaimCount,
+  getTodayUtcDateStr,
+  normalizeChristmasProgress,
+} from './utils/christmasEvent';
 import { Home } from 'lucide-react';
 
 export default function App() {
@@ -137,18 +151,97 @@ export default function App() {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : STARTER_PLAYSTYLE_POINTS;
   });
 
+  const [fomoPoints, setFomoPoints] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_fomo_points');
+    if (saved === null) return 0;
+    const parsed = parseInt(saved, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  });
+
+  const [claimedFpMilestones, setClaimedFpMilestones] = useState<number[]>(() => {
+    const saved = localStorage.getItem('fc_claimed_fp_milestones');
+    if (saved !== null) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.map((x) => Number(x)).filter(Number.isFinite);
+      } catch {}
+    }
+    return [];
+  });
+
+  const [ownedBadges, setOwnedBadges] = useState<string[]>(() => {
+    const saved = localStorage.getItem('fc_owned_badges');
+    if (saved !== null) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const list = parsed.filter((x) => typeof x === 'string');
+          return Date.now() >= BADGE_STORE_EXPIRES_AT
+            ? list.filter((id) => id !== WINTER_BADGE_ID)
+            : list;
+        }
+      } catch {}
+    }
+    return [];
+  });
+
+  const [equippedBadgeId, setEquippedBadgeId] = useState<string | null>(() => {
+    const saved = localStorage.getItem('fc_equipped_badge_id') || null;
+    if (saved === WINTER_BADGE_ID && Date.now() >= BADGE_STORE_EXPIRES_AT) {
+      return null;
+    }
+    return saved;
+  });
+
   const [lastDailyRewardDate, setLastDailyRewardDate] = useState<string>(() => {
     return localStorage.getItem('fc_daily_reward_date') || '';
+  });
+
+  const [dailyLoginStreak, setDailyLoginStreak] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_daily_login_streak');
+    if (saved !== null) {
+      const parsed = parseInt(saved, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+    return localStorage.getItem('fc_daily_reward_date') ? 1 : 0;
+  });
+
+  const [christmasProgress, setChristmasProgress] = useState<ChristmasDailyProgress>(() => {
+    const today = getTodayUtcDateStr();
+    const saved = localStorage.getItem('fc_christmas_progress');
+    if (saved) {
+      try {
+        return normalizeChristmasProgress(JSON.parse(saved), today);
+      } catch {
+        // ignore
+      }
+    }
+    return createEmptyChristmasProgress(today);
+  });
+
+  const [christmasGiftClaimCount, setChristmasGiftClaimCount] = useState<number>(() => {
+    const saved = localStorage.getItem('fc_christmas_gift_count');
+    const parsed = saved !== null ? parseInt(saved, 10) : 0;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   });
 
   const [userInventory, setUserInventory] = useState<InventoryItem[]>(() => {
     const hydrateItem = (item: any): InventoryItem => {
       const base = PLAYERS_DATABASE.find((p) => p.id === item.playerId);
+      const mergedPlayer = base ? { ...base, ...item.player } : item.player;
       return {
         ...item,
         level: typeof item.level === 'number' ? item.level : 1,
         rank: typeof item.rank === 'number' ? Math.max(0, Math.min(MAX_PLAYER_RANK, item.rank)) : 0,
-        player: base ? { ...base, ...item.player } : item.player,
+        player: mergedPlayer
+          ? {
+              ...mergedPlayer,
+              altPositions:
+                mergedPlayer.altPositions ??
+                base?.altPositions ??
+                getPlayerAltPositions(mergedPlayer),
+            }
+          : mergedPlayer,
       };
     };
 
@@ -497,7 +590,13 @@ export default function App() {
   const cloudHydratedRef = useRef<boolean>(false);
 
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('home');
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [activeMatchMode, setActiveMatchMode] = useState<'vs_attack' | 'h2h' | null>(null);
+  const [activeChristmasChallenge, setActiveChristmasChallenge] = useState<ChristmasMatchChallenge | null>(null);
+  const [lastClaimedChristmasGift, setLastClaimedChristmasGift] = useState<{
+    reward: ChristmasGiftReward;
+    awardedPlayer?: Player | null;
+  } | null>(null);
   const [activeOnlineConfig, setActiveOnlineConfig] = useState<OnlineMatchConfig | undefined>(undefined);
   const [activeVsaConfig, setActiveVsaConfig] = useState<VsaOnlineConfig | undefined>(undefined);
   const [lastMatchRewardSummary, setLastMatchRewardSummary] = useState<MatchRewardSummary | null>(null);
@@ -515,6 +614,9 @@ export default function App() {
     localStorage.setItem('fc_rank_up_points', rankUpPoints.toString());
     localStorage.setItem('fc_playstyle_points', playstylePoints.toString());
     localStorage.setItem('fc_daily_reward_date', lastDailyRewardDate);
+    localStorage.setItem('fc_daily_login_streak', dailyLoginStreak.toString());
+    localStorage.setItem('fc_christmas_progress', JSON.stringify(christmasProgress));
+    localStorage.setItem('fc_christmas_gift_count', christmasGiftClaimCount.toString());
     localStorage.setItem('fc_squad', JSON.stringify(squad));
     localStorage.setItem('fc_selected_formation', squad.formation || DEFAULT_FORMATION_ID);
     localStorage.setItem('fc_inventory', JSON.stringify(userInventory));
@@ -524,10 +626,19 @@ export default function App() {
     localStorage.setItem('fc_division', JSON.stringify(divisionRank));
     localStorage.setItem('fc_h2h_stars', h2hStars.toString());
     localStorage.setItem('fc_vsa_stars', vsaStars.toString());
+    localStorage.setItem('fc_total_stars', (h2hStars + vsaStars).toString());
     localStorage.setItem('fc_highest_h2h_tier', highestH2hTierIndex.toString());
     localStorage.setItem('fc_highest_vsa_tier', highestVsaTierIndex.toString());
     localStorage.setItem('fc_h2h_streak', h2hWinStreak.toString());
     localStorage.setItem('fc_vsa_streak', vsaWinStreak.toString());
+    localStorage.setItem('fc_fomo_points', fomoPoints.toString());
+    localStorage.setItem('fc_claimed_fp_milestones', JSON.stringify(claimedFpMilestones));
+    localStorage.setItem('fc_owned_badges', JSON.stringify(ownedBadges));
+    if (equippedBadgeId) {
+      localStorage.setItem('fc_equipped_badge_id', equippedBadgeId);
+    } else {
+      localStorage.removeItem('fc_equipped_badge_id');
+    }
   }, [
     shards,
     claimedSignings,
@@ -537,6 +648,9 @@ export default function App() {
     rankUpPoints,
     playstylePoints,
     lastDailyRewardDate,
+    dailyLoginStreak,
+    christmasProgress,
+    christmasGiftClaimCount,
     squad,
     userInventory,
     draftPity,
@@ -549,10 +663,20 @@ export default function App() {
     highestVsaTierIndex,
     h2hWinStreak,
     vsaWinStreak,
+    fomoPoints,
+    claimedFpMilestones,
+    ownedBadges,
+    equippedBadgeId,
   ]);
 
-  const teamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, PLAYERS_DATABASE);
-  const teamOvr = teamOvrBreakdown.totalOvr;
+  const baseTeamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, PLAYERS_DATABASE);
+  const badgeOvrBonus =
+    equippedBadgeId === WINTER_BADGE_ID && Date.now() < BADGE_STORE_EXPIRES_AT ? 2 : 0;
+  const teamOvr = baseTeamOvrBreakdown.totalOvr + badgeOvrBonus;
+  const teamOvrBreakdown = {
+    ...baseTeamOvrBreakdown,
+    totalOvr: teamOvr,
+  };
   const isOwner = !isGuest && isClubOwner(currentUsername, isOwnerFlag);
 
   const applyCloudProfile = (profile: CloudUserProfile) => {
@@ -582,6 +706,20 @@ export default function App() {
         : STARTER_PLAYSTYLE_POINTS
     );
     setLastDailyRewardDate(profile.lastDailyRewardDate);
+    setDailyLoginStreak(
+      typeof profile.dailyLoginStreak === 'number' && Number.isFinite(profile.dailyLoginStreak)
+        ? Math.max(0, Math.floor(profile.dailyLoginStreak))
+        : profile.lastDailyRewardDate
+          ? 1
+          : 0
+    );
+    setChristmasProgress(normalizeChristmasProgress(profile.christmasProgress, getTodayUtcDateStr()));
+    setChristmasGiftClaimCount(
+      typeof profile.christmasGiftClaimCount === 'number' &&
+        Number.isFinite(profile.christmasGiftClaimCount)
+        ? Math.max(0, Math.floor(profile.christmasGiftClaimCount))
+        : 0
+    );
     setUserInventory(profile.inventory);
     setSquad(cleanSquad);
     setDraftPity(profile.draftPity);
@@ -593,6 +731,22 @@ export default function App() {
     setHighestVsaTierIndex(profile.highestVsaTierIndex ?? getDivisionFromStars(profile.vsaStars ?? 0).index);
     setH2hWinStreak(profile.h2hWinStreak ?? 0);
     setVsaWinStreak(profile.vsaWinStreak ?? 0);
+    setFomoPoints(
+      typeof profile.fomoPoints === 'number' && Number.isFinite(profile.fomoPoints)
+        ? Math.max(0, Math.floor(profile.fomoPoints))
+        : 0
+    );
+    setClaimedFpMilestones(Array.isArray(profile.claimedFpMilestones) ? profile.claimedFpMilestones : []);
+    const badgeExpired = Date.now() >= BADGE_STORE_EXPIRES_AT;
+    const rawOwnedBadges = Array.isArray(profile.ownedBadges) ? profile.ownedBadges : [];
+    const filteredOwnedBadges = badgeExpired
+      ? rawOwnedBadges.filter((id) => id !== WINTER_BADGE_ID)
+      : rawOwnedBadges;
+    const rawEquippedBadge = typeof profile.equippedBadgeId === 'string' ? profile.equippedBadgeId : null;
+    const activeEquippedBadge =
+      badgeExpired && rawEquippedBadge === WINTER_BADGE_ID ? null : rawEquippedBadge;
+    setOwnedBadges(filteredOwnedBadges);
+    setEquippedBadgeId(activeEquippedBadge);
     setCurrentUsername(profile.username);
     setIsOwnerFlag(Boolean(profile.isOwner || isClubOwner(profile.username)));
     setIsGuest(false);
@@ -729,6 +883,9 @@ export default function App() {
         playstylePoints,
         vouchers,
         lastDailyRewardDate,
+        dailyLoginStreak,
+        christmasProgress,
+        christmasGiftClaimCount,
         inventory: userInventory,
         startingXI: squad.positions,
         bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
@@ -738,12 +895,17 @@ export default function App() {
         divisionRank,
         h2hStars,
         vsaStars,
+        totalStars: h2hStars + vsaStars,
         highestH2hTierIndex,
         highestVsaTierIndex,
         h2hWinStreak,
         vsaWinStreak,
         draftPity,
         claimedSignings,
+        fomoPoints,
+        claimedFpMilestones,
+        ownedBadges,
+        equippedBadgeId,
       });
     }, 250);
     return () => window.clearTimeout(timer);
@@ -758,6 +920,9 @@ export default function App() {
     playstylePoints,
     vouchers,
     lastDailyRewardDate,
+    dailyLoginStreak,
+    christmasProgress,
+    christmasGiftClaimCount,
     userInventory,
     squad,
     quests,
@@ -770,6 +935,10 @@ export default function App() {
     vsaWinStreak,
     draftPity,
     claimedSignings,
+    fomoPoints,
+    claimedFpMilestones,
+    ownedBadges,
+    equippedBadgeId,
   ]);
 
   const buildFreshClubSeed = (): Omit<CloudUserProfile, 'username' | 'passwordHash' | 'updatedAt'> => {
@@ -800,6 +969,9 @@ export default function App() {
       playstylePoints: STARTER_PLAYSTYLE_POINTS,
       vouchers: 12,
       lastDailyRewardDate: '',
+      dailyLoginStreak: 0,
+      christmasProgress: createEmptyChristmasProgress(getTodayUtcDateStr()),
+      christmasGiftClaimCount: 0,
       inventory: freshInv,
       startingXI: freshSquad.positions,
       bench: freshSquad.bench!,
@@ -817,12 +989,17 @@ export default function App() {
       },
       h2hStars: 0,
       vsaStars: 0,
+      totalStars: 0,
       highestH2hTierIndex: 0,
       highestVsaTierIndex: 0,
       h2hWinStreak: 0,
       vsaWinStreak: 0,
       draftPity: { poolACount: 0, poolBCount: 0, totalPulls: 0 },
       claimedSignings: [],
+      fomoPoints: 0,
+      claimedFpMilestones: [],
+      ownedBadges: [],
+      equippedBadgeId: null,
     };
   };
 
@@ -847,6 +1024,9 @@ export default function App() {
           playstylePoints,
           vouchers,
           lastDailyRewardDate,
+          dailyLoginStreak,
+          christmasProgress,
+          christmasGiftClaimCount,
           inventory: userInventory,
           startingXI: squad.positions,
           bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
@@ -855,12 +1035,17 @@ export default function App() {
           divisionRank,
           h2hStars,
           vsaStars,
+          totalStars: h2hStars + vsaStars,
           highestH2hTierIndex,
           highestVsaTierIndex,
           h2hWinStreak,
           vsaWinStreak,
           draftPity,
           claimedSignings,
+          fomoPoints,
+          claimedFpMilestones,
+          ownedBadges,
+          equippedBadgeId,
         }
       : buildFreshClubSeed();
 
@@ -1240,11 +1425,70 @@ export default function App() {
 
   const handleClaimDailyReward = (): boolean => {
     if (dailyRewardClaimedToday) return false;
+    const yesterdayStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const nextStreak = lastDailyRewardDate === yesterdayStr ? Math.max(1, dailyLoginStreak + 1) : 1;
     setLastDailyRewardDate(todayDateStr);
+    setDailyLoginStreak(nextStreak);
     setRankUpPoints((prev) => prev + 150);
     setCoins((prev) => prev + 25000);
     setGems((prev) => prev + 50);
     return true;
+  };
+
+  // Automatically reset daily Christmas Event nodes at 00:00 UTC midnight
+  useEffect(() => {
+    const checkRollover = () => {
+      const today = getTodayUtcDateStr();
+      setChristmasProgress((prev) => (prev.date === today ? prev : createEmptyChristmasProgress(today)));
+    };
+    const timer = window.setInterval(checkRollover, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleClaimChristmasGrandGift = () => {
+    if (
+      !christmasProgress.node1Done ||
+      !christmasProgress.node2Done ||
+      !christmasProgress.node3Done ||
+      christmasProgress.giftClaimedToday
+    ) {
+      return;
+    }
+
+    const reward = getChristmasGiftRewardForClaimCount(christmasGiftClaimCount);
+    if (reward.gems > 0) setGems((prev) => prev + reward.gems);
+    if (reward.coins > 0) setCoins((prev) => prev + reward.coins);
+    if (reward.rankUpPoints > 0) setRankUpPoints((prev) => prev + reward.rankUpPoints);
+    if (reward.shards > 0) setShards((prev) => prev + reward.shards);
+    if (reward.vouchers > 0) setVouchers((prev) => prev + reward.vouchers);
+
+    let awardedPlayer: Player | null = null;
+    if (reward.guaranteedOvrCard !== null) {
+      const exactPool = PLAYERS_DATABASE.filter((p) => p.ovr === reward.guaranteedOvrCard);
+      const fallbackPool =
+        exactPool.length > 0 ? exactPool : PLAYERS_DATABASE.filter((p) => p.ovr >= reward.guaranteedOvrCard!);
+      if (fallbackPool.length > 0) {
+        awardedPlayer = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
+        const instanceId = `xmas_gift_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        setUserInventory((prev) => [
+          {
+            instanceId,
+            playerId: awardedPlayer!.id,
+            level: 1,
+            rank: 0,
+            player: {
+              ...awardedPlayer!,
+              altPositions: awardedPlayer!.altPositions ?? getPlayerAltPositions(awardedPlayer!),
+            },
+          },
+          ...prev,
+        ]);
+      }
+    }
+
+    setChristmasProgress((prev) => ({ ...prev, giftClaimedToday: true }));
+    setChristmasGiftClaimCount((prev) => prev + 1);
+    setLastClaimedChristmasGift({ reward, awardedPlayer });
   };
 
   const removeInstanceFromSquad = (instanceId: string) => {
@@ -1403,6 +1647,118 @@ export default function App() {
     setQuests((prev) => prev.map((item) => (item.id === questId ? { ...item, claimed: true } : item)));
   };
 
+  const persistFpAndBadgeNow = (
+    nextFp: number,
+    nextMilestones: number[],
+    nextOwnedBadges: string[],
+    nextEquippedBadgeId: string | null
+  ) => {
+    localStorage.setItem('fc_fomo_points', nextFp.toString());
+    localStorage.setItem('fc_claimed_fp_milestones', JSON.stringify(nextMilestones));
+    localStorage.setItem('fc_owned_badges', JSON.stringify(nextOwnedBadges));
+    if (nextEquippedBadgeId) {
+      localStorage.setItem('fc_equipped_badge_id', nextEquippedBadgeId);
+    } else {
+      localStorage.removeItem('fc_equipped_badge_id');
+    }
+    localStorage.setItem('fc_total_stars', (h2hStars + vsaStars).toString());
+    if (!isGuest && currentUsername && cloudHydratedRef.current) {
+      const nextBadgeBonus = nextEquippedBadgeId === WINTER_BADGE_ID ? 2 : 0;
+      void syncUserProfileToCloud(currentUsername, {
+        ovr: baseTeamOvrBreakdown.totalOvr + nextBadgeBonus,
+        coins,
+        gems,
+        shards,
+        rankUpPoints,
+        playstylePoints,
+        vouchers,
+        lastDailyRewardDate,
+        dailyLoginStreak,
+        christmasProgress,
+        christmasGiftClaimCount,
+        inventory: userInventory,
+        startingXI: squad.positions,
+        bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+        formation: squad.formation || DEFAULT_FORMATION_ID,
+        selectedFormation: squad.formation || DEFAULT_FORMATION_ID,
+        quests,
+        divisionRank,
+        h2hStars,
+        vsaStars,
+        totalStars: h2hStars + vsaStars,
+        highestH2hTierIndex,
+        highestVsaTierIndex,
+        h2hWinStreak,
+        vsaWinStreak,
+        draftPity,
+        claimedSignings,
+        fomoPoints: nextFp,
+        claimedFpMilestones: nextMilestones,
+        ownedBadges: nextOwnedBadges,
+        equippedBadgeId: nextEquippedBadgeId,
+      });
+    }
+  };
+
+  const claimedFpMilestonesRef = useRef<number[]>(claimedFpMilestones);
+  claimedFpMilestonesRef.current = claimedFpMilestones;
+  const fomoPointsRef = useRef<number>(fomoPoints);
+  fomoPointsRef.current = fomoPoints;
+
+  const handleClaimFpMilestone = (milestone: number) => {
+    const totalStars = (h2hStars || 0) + (vsaStars || 0);
+    if (milestone <= 0 || milestone % 6 !== 0) return;
+    if (totalStars < milestone) return;
+    if (claimedFpMilestonesRef.current.includes(milestone)) return;
+
+    const nextMilestones = [...claimedFpMilestonesRef.current, milestone].sort((a, b) => a - b);
+    const nextFp = fomoPointsRef.current + 100;
+    claimedFpMilestonesRef.current = nextMilestones;
+    fomoPointsRef.current = nextFp;
+
+    setClaimedFpMilestones(nextMilestones);
+    setFomoPoints(nextFp);
+    persistFpAndBadgeNow(nextFp, nextMilestones, ownedBadges, equippedBadgeId);
+  };
+
+  const handleBuyBadge = (badgeId: string, costFp: number) => {
+    if (badgeId === WINTER_BADGE_ID && Date.now() >= BADGE_STORE_EXPIRES_AT) return;
+    if (ownedBadges.includes(badgeId)) return;
+    if (fomoPoints < costFp) return;
+
+    const nextFp = fomoPoints - costFp;
+    const nextOwned = [...ownedBadges, badgeId];
+    const nextEquipped = badgeId;
+    setFomoPoints(nextFp);
+    setOwnedBadges(nextOwned);
+    setEquippedBadgeId(nextEquipped);
+    persistFpAndBadgeNow(nextFp, claimedFpMilestones, nextOwned, nextEquipped);
+  };
+
+  useEffect(() => {
+    const expireWinterBadgeIfNeeded = () => {
+      if (Date.now() < BADGE_STORE_EXPIRES_AT) return;
+      const hasWinter = ownedBadges.includes(WINTER_BADGE_ID);
+      const hasEquippedWinter = equippedBadgeId === WINTER_BADGE_ID;
+      if (!hasWinter && !hasEquippedWinter) return;
+      const nextOwned = ownedBadges.filter((id) => id !== WINTER_BADGE_ID);
+      const nextEquipped = hasEquippedWinter ? null : equippedBadgeId;
+      setOwnedBadges(nextOwned);
+      setEquippedBadgeId(nextEquipped);
+      persistFpAndBadgeNow(fomoPoints, claimedFpMilestones, nextOwned, nextEquipped);
+    };
+    expireWinterBadgeIfNeeded();
+    const timer = window.setInterval(expireWinterBadgeIfNeeded, 60_000);
+    return () => window.clearInterval(timer);
+  }, [ownedBadges, equippedBadgeId]);
+
+  const handleEquipBadge = (badgeId: string | null) => {
+    if (badgeId === WINTER_BADGE_ID && Date.now() >= BADGE_STORE_EXPIRES_AT) return;
+    if (badgeId !== null && !ownedBadges.includes(badgeId)) return;
+    setEquippedBadgeId(badgeId);
+    persistFpAndBadgeNow(fomoPoints, claimedFpMilestones, ownedBadges, badgeId);
+  };
+
   return (
     <div
       className={
@@ -1420,6 +1776,8 @@ export default function App() {
           vouchers={vouchers}
           rankUpPoints={rankUpPoints}
           playstylePoints={playstylePoints}
+          fomoPoints={fomoPoints}
+          equippedBadgeId={equippedBadgeId}
           h2hStars={h2hStars}
           vsaStars={vsaStars}
           teamOvr={teamOvr}
@@ -1434,23 +1792,30 @@ export default function App() {
         />
       )}
 
-      {/* Home Button when inside sub-screens (positioned above bottom nav on narrow phones so it never overlaps TopBar) */}
-      {!activeMatchMode && currentScreen !== 'home' && (
-        <button
-          onClick={() => setCurrentScreen('home')}
-          className="fixed bottom-20 left-3 sm:bottom-auto sm:top-3 sm:left-6 z-40 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/95 backdrop-blur-md border border-amber-500/40 px-3 sm:px-4 py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
-        >
-          <Home className="w-4 h-4" />
-          <span className="text-xs font-black uppercase tracking-wider">Home</span>
-        </button>
-      )}
+      {/* Home Button when inside secondary sub-screens (hidden on Lobby, PLAY Hub, and Christmas Event which have dedicated Back navigation) */}
+      {!activeMatchMode &&
+        currentScreen !== 'home' &&
+        currentScreen !== 'play' &&
+        currentScreen !== 'christmas' && (
+          <button
+            onClick={() => setCurrentScreen('home')}
+            className="fixed bottom-16 left-3 sm:bottom-18 sm:left-6 z-40 flex items-center gap-1.5 sm:gap-2 bg-[#070b14]/95 backdrop-blur-md border border-amber-500/40 px-3 sm:px-4 py-2 rounded-xl text-amber-400 hover:text-amber-300 shadow-lg transition-all"
+          >
+            <Home className="w-4 h-4" />
+            <span className="text-xs font-black uppercase tracking-wider">Home</span>
+          </button>
+        )}
 
       {/* Main Content Viewport */}
       <main
         className={
           activeMatchMode
             ? 'flex-1 overflow-hidden flex flex-col'
-            : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-28 sm:pt-16 pb-28'
+            : currentScreen === 'play' || currentScreen === 'christmas'
+              ? 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-14 sm:pt-[58px] pb-2'
+              : currentScreen === 'home'
+                ? 'flex-1 h-[100dvh] w-full max-w-full overflow-hidden flex flex-col pt-14 sm:pt-[58px] pb-14 sm:pb-[58px]'
+                : 'flex-1 min-h-[100dvh] w-full max-w-full overflow-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] flex flex-col pt-14 sm:pt-[58px] pb-20 sm:pb-20'
         }
       >
         {currentScreen === 'home' && (
@@ -1459,6 +1824,8 @@ export default function App() {
             teamOvr={teamOvr}
             teamOvrBreakdown={teamOvrBreakdown}
             squad={squad}
+            equippedBadgeId={equippedBadgeId}
+            dailyLoginStreak={dailyLoginStreak}
             dailyRewardClaimed={dailyRewardClaimedToday}
             onClaimDailyReward={handleClaimDailyReward}
             rejoinMatch={
@@ -1534,6 +1901,9 @@ export default function App() {
             playstylePoints={playstylePoints}
             playersDb={PLAYERS_DATABASE}
             userInventory={userInventory}
+            ownedBadges={ownedBadges}
+            equippedBadgeId={equippedBadgeId}
+            onEquipBadge={handleEquipBadge}
             onAssignSlot={handleAssignSquadSlot}
             onSwapSlots={handleSwapSquadSlots}
             onSelectFormation={handleSelectFormation}
@@ -1556,6 +1926,12 @@ export default function App() {
             userInventory={userInventory}
             currentUsername={currentUsername}
             isGuest={isGuest}
+            fomoPoints={fomoPoints}
+            claimedFpMilestones={claimedFpMilestones}
+            christmasProgress={christmasProgress}
+            onOpenChristmasEvent={() => setCurrentScreen('christmas')}
+            onBackToLobby={() => setCurrentScreen('home')}
+            onClaimFpMilestone={handleClaimFpMilestone}
             onRequireAuth={(mode) => openAuthModal(mode ?? 'register')}
             onStartMatch={(mode, onlineConfig, onlineVsaConfig) => {
               if (onlineConfig) {
@@ -1565,11 +1941,30 @@ export default function App() {
                   opponentName: onlineConfig.opponentUsername,
                 });
               }
+              setActiveChristmasChallenge(null);
               setLastMatchRewardSummary(null);
               setActiveOnlineConfig(onlineConfig);
               setActiveVsaConfig(onlineVsaConfig);
               setActiveMatchMode(mode);
             }}
+          />
+        )}
+        {currentScreen === 'christmas' && (
+          <ChristmasEventScreen
+            progress={christmasProgress}
+            giftClaimCount={christmasGiftClaimCount}
+            lastClaimedReward={lastClaimedChristmasGift}
+            onStartChallenge={(challenge) => {
+              setLastClaimedChristmasGift(null);
+              setActiveChristmasChallenge(challenge);
+              setLastMatchRewardSummary(null);
+              setActiveOnlineConfig(undefined);
+              setActiveVsaConfig(undefined);
+              setActiveMatchMode('h2h');
+            }}
+            onClaimGrandGift={handleClaimChristmasGrandGift}
+            onDismissRewardModal={() => setLastClaimedChristmasGift(null)}
+            onBack={() => setCurrentScreen('play')}
           />
         )}
         {currentScreen === 'market' && (
@@ -1586,12 +1981,17 @@ export default function App() {
           <StoreScreen
             coins={coins}
             gems={gems}
+            fomoPoints={fomoPoints}
+            ownedBadges={ownedBadges}
+            equippedBadgeId={equippedBadgeId}
             onOpenPack={handleOpenPack}
             onBuyVouchers={(costGems, count) => {
               if (gems < costGems) return;
               setGems((prev) => prev - costGems);
               setVouchers((prev) => prev + count);
             }}
+            onBuyBadge={handleBuyBadge}
+            onEquipBadge={handleEquipBadge}
           />
         )}
         {currentScreen === 'signings' && (
@@ -1630,10 +2030,12 @@ export default function App() {
         <OwnerStudioModal
           username={currentUsername}
           playstylePoints={playstylePoints}
+          fomoPoints={fomoPoints}
           rankUpPoints={rankUpPoints}
           coins={coins}
           gems={gems}
           onGrantPp={(amount) => setPlaystylePoints((prev) => prev + amount)}
+          onGrantFp={(amount) => setFomoPoints((prev) => prev + amount)}
           onGrantRankUp={(amount) => setRankUpPoints((prev) => prev + amount)}
           onGrantCoins={(amount) => setCoins((prev) => prev + amount)}
           onGrantGems={(amount) => setGems((prev) => prev + amount)}
@@ -1641,9 +2043,33 @@ export default function App() {
         />
       )}
 
-      {/* Bottom Navigation Dock - hidden during active 3D match */}
-      {!activeMatchMode && (
-        <BottomNav currentScreen={currentScreen} onNavigate={setCurrentScreen} />
+      {/* Settings & Credits Modal */}
+      {showSettingsModal && !activeMatchMode && (
+        <SettingsCreditsModal
+          currentUsername={currentUsername}
+          isGuest={isGuest}
+          isOwner={isOwner}
+          teamOvr={teamOvr}
+          dailyLoginStreak={dailyLoginStreak}
+          onOpenAuth={(mode) => {
+            setShowSettingsModal(false);
+            openAuthModal(mode ?? 'login');
+          }}
+          onOpenOwnerStudio={() => {
+            setShowSettingsModal(false);
+            if (isOwner) setShowOwnerStudio(true);
+          }}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {/* Bottom Navigation Dock - hidden during active 3D match, PLAY Hub, and Christmas Event */}
+      {!activeMatchMode && currentScreen !== 'play' && currentScreen !== 'christmas' && (
+        <BottomNav
+          currentScreen={currentScreen}
+          onNavigate={setCurrentScreen}
+          onOpenSettings={() => setShowSettingsModal(true)}
+        />
       )}
 
       {/* Login / Create Account / Switch Account / Guest Gate */}
@@ -1671,7 +2097,27 @@ export default function App() {
           onlineConfig={activeOnlineConfig}
           onlineVsaConfig={activeVsaConfig}
           rewardSummary={lastMatchRewardSummary}
+          equippedBadgeId={equippedBadgeId}
+          christmasChallenge={activeChristmasChallenge}
           onFinishMatch={(userScore, oppScore, won) => {
+            if (activeChristmasChallenge) {
+              const isCleared = won || userScore > oppScore;
+              if (isCleared) {
+                const today = getTodayUtcDateStr();
+                setChristmasProgress((prev) => {
+                  const base = normalizeChristmasProgress(prev, today);
+                  if (activeChristmasChallenge.nodeIndex === 1) {
+                    return { ...base, node1Done: true };
+                  }
+                  if (activeChristmasChallenge.nodeIndex === 2) {
+                    return { ...base, node2Done: true };
+                  }
+                  return { ...base, node3Done: true };
+                });
+              }
+              return;
+            }
+
             if (activeOnlineConfig) {
               clearActiveMatchFromStorage();
               setRejoinRoom(null);
@@ -1755,6 +2201,7 @@ export default function App() {
           }}
           onExit={() => {
             setActiveMatchMode(null);
+            setActiveChristmasChallenge(null);
             setActiveOnlineConfig(undefined);
             setActiveVsaConfig(undefined);
             setLastMatchRewardSummary(null);

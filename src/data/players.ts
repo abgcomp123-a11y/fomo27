@@ -1,4 +1,5 @@
 import { Player } from '../types';
+import { getPlayerAltPositions } from '../utils/teamOvr';
 
 export interface PlayerPortraitMeta {
   imageUrl: string;
@@ -1533,9 +1534,16 @@ const RAW_PLAYERS_DATABASE: Player[] = [
 
 export const PLAYERS_DATABASE: Player[] = RAW_PLAYERS_DATABASE.map((player) => {
   const portrait = PLAYER_PORTRAIT_META[player.name];
-  if (!portrait || player.imageUrl) return player;
+  const altPositions = player.altPositions ?? getPlayerAltPositions(player);
+  if (!portrait || player.imageUrl) {
+    return {
+      ...player,
+      altPositions,
+    };
+  }
   return {
     ...player,
+    altPositions,
     imageUrl: portrait.imageUrl,
     imageCredit: portrait.imageCredit,
   };

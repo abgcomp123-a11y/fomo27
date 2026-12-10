@@ -35,6 +35,7 @@ import {
 } from '../data/formations';
 import { ALL_PLAYSTYLE_IDS, STARTER_PLAYSTYLE_POINTS } from '../data/playStyles';
 import { getDivisionFromStars, migrateLegacyFansToStars } from '../utils/divisionRivals';
+import { createEmptyChristmasProgress, normalizeChristmasProgress } from '../utils/christmasEvent';
 import { INITIAL_QUESTS } from '../data/players';
 
 const OWNER_USERNAMES = new Set(['owner', 'admin', 'abgcomp', 'abgcomp123', 'fomo27', 'creator']);
@@ -373,12 +374,33 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
     divisionRank,
     h2hStars,
     vsaStars,
+    totalStars: typeof raw.totalStars === 'number' ? Math.max(0, Math.floor(raw.totalStars)) : h2hStars + vsaStars,
     highestH2hTierIndex,
     highestVsaTierIndex,
     h2hWinStreak: typeof raw.h2hWinStreak === 'number' ? Math.max(0, Math.floor(raw.h2hWinStreak)) : 0,
     vsaWinStreak: typeof raw.vsaWinStreak === 'number' ? Math.max(0, Math.floor(raw.vsaWinStreak)) : 0,
     draftPity,
     claimedSignings: toArray<string>(raw.claimedSignings),
+    fomoPoints:
+      typeof raw.fomoPoints === 'number' && Number.isFinite(raw.fomoPoints)
+        ? Math.max(0, Math.floor(raw.fomoPoints))
+        : 0,
+    claimedFpMilestones: toArray<number>(raw.claimedFpMilestones),
+    ownedBadges: toArray<string>(raw.ownedBadges),
+    equippedBadgeId: typeof raw.equippedBadgeId === 'string' ? raw.equippedBadgeId : null,
+    dailyLoginStreak:
+      typeof raw.dailyLoginStreak === 'number' && Number.isFinite(raw.dailyLoginStreak)
+        ? Math.max(0, Math.floor(raw.dailyLoginStreak))
+        : 0,
+    christmasProgress: normalizeChristmasProgress(
+      raw.christmasProgress && typeof raw.christmasProgress === 'object'
+        ? (raw.christmasProgress as CloudUserProfile['christmasProgress'])
+        : undefined
+    ),
+    christmasGiftClaimCount:
+      typeof raw.christmasGiftClaimCount === 'number' && Number.isFinite(raw.christmasGiftClaimCount)
+        ? Math.max(0, Math.floor(raw.christmasGiftClaimCount))
+        : 0,
     isOwner: raw.isOwner === true || raw.role === 'owner' || isClubOwner(username),
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
   };
@@ -430,12 +452,20 @@ export async function createCloudAccount(
       divisionRank: seed.divisionRank,
       h2hStars: seed.h2hStars ?? 0,
       vsaStars: seed.vsaStars ?? 0,
+      totalStars: seed.totalStars ?? ((seed.h2hStars ?? 0) + (seed.vsaStars ?? 0)),
       highestH2hTierIndex: seed.highestH2hTierIndex ?? 0,
       highestVsaTierIndex: seed.highestVsaTierIndex ?? 0,
       h2hWinStreak: seed.h2hWinStreak ?? 0,
       vsaWinStreak: seed.vsaWinStreak ?? 0,
       draftPity: seed.draftPity,
       claimedSignings: seed.claimedSignings,
+      fomoPoints: seed.fomoPoints ?? 0,
+      claimedFpMilestones: seed.claimedFpMilestones ?? [],
+      ownedBadges: seed.ownedBadges ?? [],
+      equippedBadgeId: seed.equippedBadgeId ?? null,
+      dailyLoginStreak: seed.dailyLoginStreak ?? 0,
+      christmasProgress: seed.christmasProgress ?? createEmptyChristmasProgress(),
+      christmasGiftClaimCount: seed.christmasGiftClaimCount ?? 0,
       isOwner: isClubOwner(check.clean, seed.isOwner),
       updatedAt: now,
     };
@@ -535,12 +565,20 @@ export async function syncUserProfileToCloud(
       divisionRank: data.divisionRank,
       h2hStars: data.h2hStars,
       vsaStars: data.vsaStars,
+      totalStars: data.totalStars ?? ((data.h2hStars ?? 0) + (data.vsaStars ?? 0)),
       highestH2hTierIndex: data.highestH2hTierIndex,
       highestVsaTierIndex: data.highestVsaTierIndex,
       h2hWinStreak: data.h2hWinStreak,
       vsaWinStreak: data.vsaWinStreak,
       draftPity: data.draftPity,
       claimedSignings: data.claimedSignings,
+      fomoPoints: data.fomoPoints ?? 0,
+      claimedFpMilestones: data.claimedFpMilestones ?? [],
+      ownedBadges: data.ownedBadges ?? [],
+      equippedBadgeId: data.equippedBadgeId ?? null,
+      dailyLoginStreak: data.dailyLoginStreak ?? 0,
+      christmasProgress: data.christmasProgress ?? createEmptyChristmasProgress(),
+      christmasGiftClaimCount: data.christmasGiftClaimCount ?? 0,
       updatedAt: Date.now(),
     });
   } catch {

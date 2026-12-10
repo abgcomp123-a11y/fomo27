@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { InventoryItem, Player, PlayStyleId, Squad } from '../types';
+import { BADGE_STORE_EXPIRES_AT, InventoryItem, Player, PlayStyleId, Squad, WINTER_BADGE_ID } from '../types';
 import { PlayerCard, RankGemBadge } from '../components/PlayerCard';
 import { PlayerPortrait } from '../components/PlayerPortrait';
 import {
@@ -10,7 +10,6 @@ import {
   getFormationDefinition,
   getFormationSlots,
   getPositionCategory,
-  isNaturalPositionFit,
   PositionCategory,
 } from '../data/formations';
 import {
@@ -25,9 +24,10 @@ import {
 import {
   getActiveSquadNormalizedNames,
   getNextRankCost,
-  getOutOfPositionPenalty,
+  getPlayerAltPositions,
   getRankTierInfo,
   getRankedPlayer,
+  getSlotPositionFit,
   MAX_PLAYER_RANK,
   normalizePlayerName,
   STAT_BOOST_PER_RANK,
@@ -51,6 +51,7 @@ import {
   ChevronDown,
   LayoutGrid,
   Lock,
+  Unlock,
 } from 'lucide-react';
 
 export type SquadSlotTarget =
@@ -85,6 +86,9 @@ interface MyClubScreenProps {
     cost?: number;
     reason?: string;
   };
+  ownedBadges?: string[];
+  equippedBadgeId?: string | null;
+  onEquipBadge?: (badgeId: string | null) => void;
   onSellPlayer: (instanceId: string) => void;
 }
 
@@ -104,6 +108,9 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
   playstylePoints,
   playersDb,
   userInventory,
+  ownedBadges = [],
+  equippedBadgeId = null,
+  onEquipBadge,
   onAssignSlot,
   onSwapSlots,
   onSelectFormation,
@@ -275,14 +282,11 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
     selectedSlot && selectedSlot.kind === 'pitch'
       ? formationSlots.find((s) => s.key === selectedSlot.key) ?? null
       : null;
-  const selectedFitOk =
-    selectedSlot && selectedSlot.kind === 'pitch' && selectedEntry
-      ? isNaturalPositionFit(selectedEntry.player.position, selectedSlot.key, activeFormationDef.id)
-      : true;
-  const selectedPenalty =
+  const selectedFit =
     selectedSlotSpec && selectedEntry
-      ? getOutOfPositionPenalty(selectedEntry.player.position, selectedSlotSpec.naturalPos)
-      : 0;
+      ? getSlotPositionFit(selectedEntry.player, selectedSlotSpec.naturalPos, selectedEntry.rank)
+      : null;
+  const selectedPenalty = selectedFit ? selectedFit.penalty : 0;
 
   const activeNamesExcludingDrawer = useMemo(
     () =>
@@ -370,8 +374,16 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                   <span className="text-slate-200">
                     Rank Bonus: <strong className="text-purple-300">+{teamOvrBreakdown.avgRankBonus}</strong>
                   </span>
+                  {equippedBadgeId === WINTER_BADGE_ID && Date.now() < BADGE_STORE_EXPIRES_AT && (
+                    <>
+                      <span className="text-slate-500">+</span>
+                      <span className="text-cyan-300">
+                        Badge: <strong className="font-black text-cyan-200">+2</strong>
+                      </span>
+                    </>
+                  )}
                   <span className="text-slate-500">=</span>
-                  <span className="text-amber-400 font-black">{teamOvrBreakdown.totalOvr}</span>
+                  <span className="text-amber-400 font-black">{teamOvr}</span>
                 </div>
                 <p className="text-[10px] text-slate-300 leading-relaxed">
                   Calculated across{' '}
@@ -386,6 +398,11 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                       starters.
                     </span>
                   )}
+                  {equippedBadgeId === WINTER_BADGE_ID && Date.now() < BADGE_STORE_EXPIRES_AT && (
+                    <span className="block text-cyan-300 font-bold mt-1">
+                      ❄️ Winter Badge active: +2 Team OVR & +4 PACE & +3 DRIBBLING in live matches!
+                    </span>
+                  )}
                 </p>
                 <p className="text-[10px] text-slate-400 mt-1.5">
                   Tip: Rank up cards or remove lower-OVR bench substitutes to boost Team OVR.
@@ -393,6 +410,49 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
               </div>
             )}
           </div>
+
+          {/* ❄️ Club Badge Slot / Equip Button */}
+          {Date.now() < BADGE_STORE_EXPIRES_AT && equippedBadgeId === WINTER_BADGE_ID ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (onEquipBadge) onEquipBadge(null);
+                setNotice('Unequipped Winter Badge.');
+              }}
+              title="Equipped: ❄️ Winter Badge (+2 Team OVR, +4 PAC, +3 DRI). Tap to unequip."
+              className="flex items-center gap-1.5 bg-gradient-to-r from-cyan-500/25 via-sky-500/20 to-blue-500/25 border-2 border-cyan-400/80 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-black text-cyan-200 shadow-[0_0_18px_rgba(6,182,212,0.45)] hover:brightness-110 cursor-pointer transition-all animate-pulse"
+            >
+              <span className="text-sm">❄️</span>
+              <span className="hidden sm:inline">Winter Badge</span>
+              <span className="text-cyan-300 font-mono">+2 OVR</span>
+              <span className="text-[9px] bg-cyan-400 text-slate-950 px-1 py-0.2 rounded font-black leading-tight">ON</span>
+            </button>
+          ) : Date.now() < BADGE_STORE_EXPIRES_AT && ownedBadges.includes(WINTER_BADGE_ID) ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (onEquipBadge) onEquipBadge(WINTER_BADGE_ID);
+                setNotice('❄️ Equipped Winter Badge! +2 Team OVR and +4 PAC & +3 DRI applied.');
+              }}
+              title="Tap to equip Winter Badge (+2 Team OVR, +4 PAC, +3 DRI)"
+              className="flex items-center gap-1.5 bg-slate-900/90 hover:bg-cyan-500/15 border border-cyan-400/50 hover:border-cyan-300 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-black text-cyan-300 cursor-pointer transition-all"
+            >
+              <span className="text-sm">❄️</span>
+              <span>Equip Winter Badge</span>
+            </button>
+          ) : (
+            <div
+              title={
+                Date.now() >= BADGE_STORE_EXPIRES_AT
+                  ? 'Season 1 Winter Badge has expired and left clubs.'
+                  : 'Unlock the exclusive Winter Badge in the Store for 200 FP (+2 Team OVR, +4 PAC, +3 DRI)'
+              }
+              className="hidden lg:flex items-center gap-1.5 bg-slate-900/60 border border-slate-800 px-2.5 py-1 rounded-xl text-[11px] font-bold text-slate-400"
+            >
+              <span>❄️</span>
+              <span>{Date.now() >= BADGE_STORE_EXPIRES_AT ? 'No Badge (Season 1 Ended)' : 'No Badge (Store: 200 FP)'}</span>
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5 bg-purple-500/15 border border-purple-400/40 px-2.5 py-1 rounded-xl text-[11px] font-mono font-black text-purple-200 tabular-nums">
             <ArrowUpCircle className="w-3.5 h-3.5 text-purple-300" />
@@ -461,12 +521,11 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
               const instanceId = squad.positions[slot.key];
               const entry = instanceId ? inventoryByInstance.get(instanceId) ?? null : null;
               const isSelected = isSameSlot(selectedSlot, target);
-              const isNatural = entry
-                ? isNaturalPositionFit(entry.player.position, slot.key, activeFormationDef.id)
-                : true;
-              const penalty = entry
-                ? getOutOfPositionPenalty(entry.player.position, slot.naturalPos)
-                : 0;
+              const fit = entry
+                ? getSlotPositionFit(entry.player, slot.naturalPos, entry.rank)
+                : null;
+              const penalty = fit ? fit.penalty : 0;
+              const effectiveSlotOvr = entry ? Math.max(1, entry.effectiveOvr - penalty) : 0;
 
               return (
                 <div
@@ -491,7 +550,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                     isSelected ? 'z-30 scale-110' : 'z-20 hover:scale-105'
                   }`}
                 >
-                  {entry ? (
+                  {entry && fit ? (
                     <div
                       className={`w-[50px] sm:w-[66px] rounded-xl border px-1 sm:px-1.5 py-0.5 sm:py-1 flex flex-col items-center shadow-lg relative ${getRarityBorder(
                         entry.player.rarity
@@ -501,25 +560,46 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                           : ''
                       }`}
                     >
-                      {/* Top row: OVR + Natural Position Fit indicator */}
+                      {/* Top row: Effective Slot OVR + Position Fit indicator */}
                       <div className="w-full flex items-center justify-between leading-none relative z-20">
-                        <span className="text-[10px] sm:text-[11px] font-black font-mono text-white tabular-nums">
-                          {entry.effectiveOvr}
+                        <span
+                          className={`text-[10px] sm:text-[11px] font-black font-mono tabular-nums ${
+                            fit.kind === 'unnatural'
+                              ? 'text-rose-300'
+                              : fit.kind === 'alt_locked'
+                                ? 'text-amber-300'
+                                : fit.kind === 'alt_unlocked'
+                                  ? 'text-emerald-300'
+                                  : 'text-white'
+                          }`}
+                        >
+                          {effectiveSlotOvr}
                         </span>
                         <span
                           title={
-                            isNatural
-                              ? `Natural ${slot.label} (0 penalty)`
-                              : `Out of Position (${entry.player.position} in ${slot.label}, -${penalty} OVR)`
+                            fit.kind === 'primary'
+                              ? `Primary ${slot.label} (100% OVR · 0 penalty)`
+                              : fit.kind === 'alt_unlocked'
+                                ? `ALT POS UNLOCKED (${entry.player.position} at ${slot.label} · Rank ${entry.rank} · 100% OVR)`
+                                : fit.kind === 'alt_locked'
+                                  ? `Alt Pos (${entry.player.position} at ${slot.label}): -${penalty} OVR • Rank 3 Unlocks 100%`
+                                  : `Unnatural Pos (${entry.player.position} at ${slot.label}): -12 OVR`
                           }
                           className={`px-0.5 sm:px-1 py-0.5 rounded text-[7px] sm:text-[8px] font-black uppercase leading-none ${
-                            isNatural
+                            fit.kind === 'primary'
                               ? 'bg-emerald-500 text-slate-950'
-                              : 'bg-amber-400 text-slate-950'
+                              : fit.kind === 'alt_unlocked'
+                                ? 'bg-emerald-400 text-slate-950 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                                : fit.kind === 'alt_locked'
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'bg-rose-500 text-white'
                           }`}
                         >
-                          {entry.player.position}
-                          {!isNatural && penalty > 0 ? `-${penalty}` : ''}
+                          {fit.kind === 'alt_unlocked'
+                            ? 'ALT ✓'
+                            : fit.kind === 'primary'
+                              ? entry.player.position
+                              : `${entry.player.position}-${penalty}`}
                         </span>
                       </div>
 
@@ -579,7 +659,7 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="text-base font-black font-mono text-amber-400 tabular-nums">
-                            {selectedEntry.effectiveOvr}
+                            {Math.max(1, selectedEntry.effectiveOvr - selectedPenalty)}
                           </span>
                           {selectedEntry.rank > 0 && (
                             <RankGemBadge rank={selectedEntry.rank} size="sm" />
@@ -595,22 +675,26 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1">
-                      {selectedSlot.kind === 'pitch' && (
+                      {selectedSlot.kind === 'pitch' && selectedFit && (
                         <span
                           className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase flex items-center gap-1 ${
-                            selectedFitOk
+                            selectedFit.kind === 'primary'
                               ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
-                              : 'bg-amber-500/20 border border-amber-400/50 text-amber-300'
+                              : selectedFit.kind === 'alt_unlocked'
+                                ? 'bg-emerald-400/25 border border-emerald-300 text-emerald-200 shadow-[0_0_10px_rgba(52,211,153,0.45)]'
+                                : selectedFit.kind === 'alt_locked'
+                                  ? 'bg-amber-500/20 border border-amber-400/60 text-amber-300'
+                                  : 'bg-rose-500/20 border border-rose-400/60 text-rose-300'
                           }`}
                         >
-                          {selectedFitOk ? (
+                          {selectedFit.isUnlocked ? (
                             <Check className="w-2.5 h-2.5" />
                           ) : (
                             <AlertTriangle className="w-2.5 h-2.5" />
                           )}
-                          {selectedFitOk
-                            ? `In Pos`
-                            : `-${selectedPenalty} OVR`}
+                          {selectedFit.kind === 'primary'
+                            ? 'In Pos'
+                            : selectedFit.badgeText}
                         </span>
                       )}
                       <button
@@ -671,14 +755,18 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                       Select any player to Rank Up (+1 OVR &amp; +4 all stats), replace from Inventory, or swap Pitch &amp; Bench slots.
                     </p>
                   </div>
-                  <div className="flex items-center gap-3 text-[10px] pt-2 border-t border-white/10">
+                  <div className="flex flex-wrap items-center gap-2.5 text-[10px] pt-2 border-t border-white/10">
                     <span className="flex items-center gap-1 text-emerald-300 font-bold">
                       <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                      Natural Fit (0)
+                      Primary / R3 Alt (0)
                     </span>
                     <span className="flex items-center gap-1 text-amber-300 font-bold">
                       <span className="w-2 h-2 rounded-full bg-amber-400" />
-                      Out of Pos (-1/-2)
+                      Alt &lt;R3 (-4/-2)
+                    </span>
+                    <span className="flex items-center gap-1 text-rose-300 font-bold">
+                      <span className="w-2 h-2 rounded-full bg-rose-500" />
+                      Unnatural (-12)
                     </span>
                   </div>
                 </div>
@@ -1003,38 +1091,145 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                   </div>
                 </div>
 
-                {/* Right: Bio, Stat Boosts (+4 per Rank), & Rank-Up Button */}
+                {/* Right: Bio, Alternate Positions, Stat Boosts (+4 per Rank), & Rank-Up Button */}
                 <div className="md:col-span-7 flex flex-col gap-3">
-                  <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 flex items-center justify-between">
-                    <div>
-                      <h4 className="text-lg font-black text-white leading-tight">
-                        {modalEntry.player.name}
-                      </h4>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        {modalEntry.player.position} · {modalEntry.player.club} · {modalEntry.player.nation}
-                      </p>
-                      <div className="flex items-center gap-3 mt-1.5 text-[11px] text-amber-300 font-bold">
-                        <span className="flex items-center gap-1">
-                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                          {modalEntry.player.skillMoves}★ Skills
-                        </span>
-                        <span className="text-slate-500">·</span>
-                        <span>{modalEntry.player.weakFoot}★ Weak Foot</span>
-                      </div>
-                    </div>
+                  {(() => {
+                    const altPositions = getPlayerAltPositions(modalEntry.player);
+                    const altUnlocked = currentRank >= 3;
+                    const activeSlotEntry = formationSlots.find(
+                      (s) => squad.positions[s.key] === modalEntry.instanceId
+                    );
+                    const activeSlotFit = activeSlotEntry
+                      ? getSlotPositionFit(modalEntry.player, activeSlotEntry.naturalPos, currentRank)
+                      : null;
+                    const displayModalOvr = activeSlotFit
+                      ? Math.max(1, modalEntry.effectiveOvr - activeSlotFit.penalty)
+                      : modalEntry.effectiveOvr;
 
-                    <div className="text-right">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                        Effective OVR
-                      </span>
-                      <span className="text-3xl font-black font-mono text-amber-400 leading-none">
-                        {modalEntry.effectiveOvr}
-                      </span>
-                      <span className="block text-[10px] font-mono text-slate-400 mt-1">
-                        Base {modalEntry.basePlusLevelOvr} + Rank {currentRank}
-                      </span>
-                    </div>
-                  </div>
+                    return (
+                      <>
+                        <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <h4 className="text-lg font-black text-white leading-tight">
+                              {modalEntry.player.name}
+                            </h4>
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              {modalEntry.player.position} · {modalEntry.player.club} · {modalEntry.player.nation}
+                            </p>
+                            <div className="flex items-center gap-3 mt-1.5 text-[11px] text-amber-300 font-bold">
+                              <span className="flex items-center gap-1">
+                                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                {modalEntry.player.skillMoves}★ Skills
+                              </span>
+                              <span className="text-slate-500">·</span>
+                              <span>{modalEntry.player.weakFoot}★ Weak Foot</span>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                              {activeSlotEntry ? `${activeSlotEntry.label} Slot OVR` : 'Effective OVR'}
+                            </span>
+                            <span className="text-3xl font-black font-mono text-amber-400 leading-none">
+                              {displayModalOvr}
+                            </span>
+                            <span className="block text-[10px] font-mono text-slate-400 mt-1">
+                              Base {modalEntry.basePlusLevelOvr} + Rank {currentRank}
+                              {activeSlotFit && activeSlotFit.penalty > 0 ? ` - ${activeSlotFit.penalty} Pos` : ''}
+                            </span>
+                            {activeSlotFit && activeSlotFit.kind !== 'primary' && (
+                              <span
+                                className={`inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-black uppercase ${
+                                  activeSlotFit.kind === 'alt_unlocked'
+                                    ? 'bg-emerald-400/25 border border-emerald-300 text-emerald-200 shadow-[0_0_10px_rgba(52,211,153,0.45)]'
+                                    : activeSlotFit.kind === 'alt_locked'
+                                      ? 'bg-amber-500/20 border border-amber-400/60 text-amber-300'
+                                      : 'bg-rose-500/20 border border-rose-400/60 text-rose-300'
+                                }`}
+                              >
+                                {activeSlotFit.badgeText}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Alternate Positions & Rank 3 Unlock Section */}
+                        <div
+                          className={`rounded-2xl border p-3.5 flex flex-col gap-2 ${
+                            altPositions.length === 0
+                              ? 'bg-slate-950/60 border-slate-800'
+                              : altUnlocked
+                                ? 'bg-gradient-to-r from-emerald-950/50 via-slate-950/90 to-cyan-950/40 border-emerald-400/60 shadow-[0_0_20px_rgba(16,185,129,0.18)]'
+                                : 'bg-slate-950/75 border-amber-500/35'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-black uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                              {altPositions.length === 0 ? (
+                                <>
+                                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                                  Alternate Positions
+                                </>
+                              ) : altUnlocked ? (
+                                <>
+                                  <Unlock className="w-3.5 h-3.5 text-emerald-300" />
+                                  <span className="text-emerald-300">Alternate Positions</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Lock className="w-3.5 h-3.5 text-amber-300" />
+                                  <span className="text-amber-300">Alternate Positions</span>
+                                </>
+                              )}
+                            </span>
+
+                            {altPositions.length > 0 && (
+                              altUnlocked ? (
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-400/25 border border-emerald-300 text-emerald-200 text-[10px] font-black uppercase tracking-wider shadow-[0_0_12px_rgba(52,211,153,0.45)] flex items-center gap-1">
+                                  <Check className="w-3 h-3" />
+                                  Unlocked · 100% OVR (Rank {currentRank})
+                                </span>
+                              ) : (
+                                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                                  <Lock className="w-3 h-3" />
+                                  {currentRank === 2 ? '-2 OVR' : '-4 OVR'} · Rank 3 Unlocks 100%
+                                </span>
+                              )
+                            )}
+                          </div>
+
+                          {altPositions.length === 0 ? (
+                            <p className="text-[11px] text-slate-400">
+                              Goalkeepers play strictly in <strong className="text-white">GK</strong> (100% OVR). Placing a GK outfield incurs -12 OVR.
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/60 text-emerald-200 text-[11px] font-black">
+                                {modalEntry.player.position} · Primary (100%)
+                              </span>
+                              {altPositions.map((pos) => (
+                                <span
+                                  key={pos}
+                                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-black flex items-center gap-1 ${
+                                    altUnlocked
+                                      ? 'bg-emerald-400/20 border-emerald-300/80 text-emerald-200 shadow-[0_0_10px_rgba(52,211,153,0.3)]'
+                                      : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                                  }`}
+                                >
+                                  {altUnlocked ? (
+                                    <Unlock className="w-3 h-3 text-emerald-300" />
+                                  ) : (
+                                    <Lock className="w-3 h-3 text-amber-300" />
+                                  )}
+                                  {pos} {altUnlocked ? '(100%)' : currentRank === 2 ? '(-2)' : '(-4)'}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {/* Face Stats with +4 Boost Preview */}
                   <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5">
@@ -1364,17 +1559,9 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                 const normName = normalizePlayerName(item.player.name);
                 const conflictSlot = normName ? activeNamesExcludingDrawer.get(normName) : undefined;
                 const isDuplicateBlocked = Boolean(conflictSlot);
-                const naturalFit =
-                  drawerTargetSlot.kind === 'pitch'
-                    ? isNaturalPositionFit(
-                        item.player.position,
-                        drawerTargetSlot.key,
-                        activeFormationDef.id
-                      )
-                    : true;
-                const slotPenalty = drawerTargetSpec
-                  ? getOutOfPositionPenalty(item.player.position, drawerTargetSpec.naturalPos)
-                  : 0;
+                const slotFit = drawerTargetSpec
+                  ? getSlotPositionFit(item.player, drawerTargetSpec.naturalPos, item.rank)
+                  : null;
 
                 return (
                   <div
@@ -1397,19 +1584,27 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
                         </span>
                       ) : (
                         <span
-                          className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                          className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded truncate ${
                             drawerTargetSlot.kind === 'bench'
                               ? 'bg-slate-800 text-slate-300'
-                              : naturalFit
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              : !slotFit || slotFit.kind === 'primary'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                : slotFit.kind === 'alt_unlocked'
+                                  ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.4)]'
+                                  : slotFit.kind === 'alt_locked'
+                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                    : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                           }`}
                         >
                           {drawerTargetSlot.kind === 'bench'
                             ? item.player.position
-                            : naturalFit
-                            ? 'Natural Fit'
-                            : `-${slotPenalty} OVR`}
+                            : !slotFit || slotFit.kind === 'primary'
+                              ? 'Natural Fit'
+                              : slotFit.kind === 'alt_unlocked'
+                                ? 'ALT POS UNLOCKED'
+                                : slotFit.kind === 'alt_locked'
+                                  ? `-${slotFit.penalty} OVR • R3 100%`
+                                  : '-12 OVR'}
                         </span>
                       )}
                       <span className="text-[9px] font-bold text-cyan-300 shrink-0">

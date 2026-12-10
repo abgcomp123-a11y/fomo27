@@ -113,39 +113,154 @@ export function getRankedPlayer(
   };
 }
 
-const SECONDARY_POSITION_MAP: Record<Position, Position[]> = {
+const DEFAULT_ALT_POSITIONS_BY_POS: Record<Position, Position[]> = {
   GK: [],
-  LB: ['CB', 'LM', 'LWB', 'RB'],
-  LWB: ['LB', 'LM', 'CB', 'RB'],
-  CB: ['LB', 'RB', 'LWB', 'RWB', 'CDM'],
-  RB: ['CB', 'RM', 'RWB', 'LB'],
-  RWB: ['RB', 'RM', 'CB', 'LB'],
+  LB: ['LWB', 'LM', 'CB'],
+  LWB: ['LB', 'LM', 'CB'],
+  CB: ['CDM', 'LB', 'RB'],
+  RB: ['RWB', 'RM', 'CB'],
+  RWB: ['RB', 'RM', 'CB'],
   CDM: ['CM', 'CB'],
-  CM: ['CDM', 'CAM', 'LM', 'RM'],
-  CAM: ['CM', 'CF', 'ST', 'LW', 'RW', 'LM', 'RM'],
-  LM: ['LW', 'CM', 'CAM', 'LB', 'LWB'],
-  RM: ['RW', 'CM', 'CAM', 'RB', 'RWB'],
-  LW: ['LM', 'RW', 'CF', 'ST', 'CAM'],
-  RW: ['RM', 'LW', 'CF', 'ST', 'CAM'],
+  CM: ['CDM', 'CAM'],
+  CAM: ['CM', 'CF', 'LW', 'RW'],
+  LM: ['LW', 'CAM', 'CM'],
+  RM: ['RW', 'CAM', 'CM'],
+  LW: ['LM', 'ST', 'CAM'],
+  RW: ['RM', 'ST', 'CAM'],
   CF: ['ST', 'CAM', 'LW', 'RW'],
-  ST: ['CF', 'LW', 'RW', 'CAM'],
+  ST: ['CF', 'LW', 'RW'],
 };
 
+function normNameKey(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getPlayerAltPositions(
+  player: Pick<Player, 'name' | 'position' | 'altPositions'>
+): Position[] {
+  if (player.position === 'GK') return [];
+  if (Array.isArray(player.altPositions)) {
+    return Array.from(
+      new Set(player.altPositions.filter((pos): pos is Position => Boolean(pos) && pos !== player.position))
+    );
+  }
+
+  const norm = normNameKey(player.name);
+  let assigned: Position[] | null = null;
+
+  if (norm.includes('cristiano ronaldo')) {
+    assigned = player.position === 'ST' ? ['LW', 'CF'] : ['ST', 'CF', 'LM'];
+  } else if (norm.includes('mbappe')) {
+    assigned = ['LW', 'RW'];
+  } else if (norm.includes('haaland')) {
+    assigned = ['CF'];
+  } else if (norm.includes('messi')) {
+    assigned = ['CAM', 'ST', 'CF'];
+  } else if (norm.includes('neymar')) {
+    assigned = player.position === 'LW' ? ['CAM', 'LM', 'CF'] : ['CAM', 'LW'];
+  } else if (norm.includes('salah')) {
+    assigned = ['ST', 'RM'];
+  } else if (norm.includes('zidane')) {
+    assigned = ['CM'];
+  } else if (norm.includes('bellingham')) {
+    assigned = player.position === 'CM' ? ['CAM', 'CDM'] : ['CM', 'CDM'];
+  } else if (norm.includes('de bruyne')) {
+    assigned = player.position === 'CAM' ? ['CM', 'RW'] : ['CAM', 'RW'];
+  } else if (norm.includes('gullit')) {
+    assigned = ['CAM', 'CF', 'ST', 'CDM'];
+  } else if (norm === 'rodri') {
+    assigned = ['CM', 'CB'];
+  } else if (norm.includes('theo hernandez')) {
+    assigned = ['LWB', 'LM'];
+  }
+
+  const base = assigned ?? DEFAULT_ALT_POSITIONS_BY_POS[player.position] ?? [];
+  return Array.from(new Set(base.filter((pos) => pos !== player.position)));
+}
+
+export type SlotFitKind = 'primary' | 'alt_unlocked' | 'alt_locked' | 'unnatural';
+
+export interface SlotPositionFit {
+  kind: SlotFitKind;
+  penalty: number; // 0 (primary or Rank 3+ alt), 4 (Rank 0/1 alt), 2 (Rank 2 alt), 12 (unnatural)
+  isAlt: boolean;
+  isUnlocked: boolean;
+  badgeText: string;
+  shortBadgeText: string;
+}
+
+export function getSlotPositionFit(
+  player: Pick<Player, 'name' | 'position' | 'altPositions'>,
+  slotNaturalPos: Position,
+  rank: number = 0
+): SlotPositionFit {
+  const safeRank = Math.max(0, Math.floor(rank || 0));
+  if (player.position === slotNaturalPos) {
+    return {
+      kind: 'primary',
+      penalty: 0,
+      isAlt: false,
+      isUnlocked: true,
+      badgeText: '100% OVR',
+      shortBadgeText: player.position,
+    };
+  }
+
+  const altPositions = getPlayerAltPositions(player);
+  if (player.position !== 'GK' && slotNaturalPos !== 'GK' && altPositions.includes(slotNaturalPos)) {
+    if (safeRank >= 3) {
+      return {
+        kind: 'alt_unlocked',
+        penalty: 0,
+        isAlt: true,
+        isUnlocked: true,
+        badgeText: 'ALT POS UNLOCKED',
+        shortBadgeText: 'ALT ✓',
+      };
+    }
+    const penalty = safeRank === 2 ? 2 : 4;
+    return {
+      kind: 'alt_locked',
+      penalty,
+      isAlt: true,
+      isUnlocked: false,
+      badgeText: `-${penalty} OVR • Rank 3 Unlocks 100%`,
+      shortBadgeText: `-${penalty}`,
+    };
+  }
+
+  return {
+    kind: 'unnatural',
+    penalty: 12,
+    isAlt: false,
+    isUnlocked: false,
+    badgeText: '-12 OVR',
+    shortBadgeText: '-12',
+  };
+}
+
 /**
- * Out-of-position penalty per FC Mobile OVR math:
- * 0 = exact position match
- * 1 = secondary / adjacent role (or same outfield category)
- * 2 = wrong area (e.g. FWD in DEF, GK out of goal, etc.)
+ * Authentic EA FC Mobile Out-of-Position Penalty:
+ * - Primary position: 0 OVR loss at any rank
+ * - Alternate position (in player.altPositions): -4 OVR (or -2 OVR at Rank 2) below Rank 3; 0 OVR at Rank 3+
+ * - Unnatural position (neither primary nor altPositions): -12 OVR
  */
 export function getOutOfPositionPenalty(
-  playerPos: Position,
-  slotNaturalPos: Position
-): 0 | 1 | 2 {
-  if (playerPos === slotNaturalPos) return 0;
-  if (playerPos === 'GK' || slotNaturalPos === 'GK') return 2;
-  if (SECONDARY_POSITION_MAP[slotNaturalPos]?.includes(playerPos)) return 1;
-  if (getPositionCategory(playerPos) === getPositionCategory(slotNaturalPos)) return 1;
-  return 2;
+  playerOrPos: Pick<Player, 'name' | 'position' | 'altPositions'> | Position,
+  slotNaturalPos: Position,
+  rank: number = 0
+): number {
+  const playerObj =
+    typeof playerOrPos === 'string'
+      ? { name: '', position: playerOrPos }
+      : playerOrPos;
+  return getSlotPositionFit(playerObj, slotNaturalPos, rank).penalty;
 }
 
 export interface SquadOvrInputItem {
@@ -234,10 +349,11 @@ export function computeSquadOvrBreakdown(
     const p = playerMap.get(inv.playerId);
     if (!p) return;
     const trainBonus = Math.max(0, (inv.level || 1) - 1);
+    const rank = inv.rank ?? 0;
     startingXI.push({
       baseOvr: p.ovr + trainBonus,
-      rank: inv.rank ?? 0,
-      outOfPositionPenalty: getOutOfPositionPenalty(p.position, slot.naturalPos),
+      rank,
+      outOfPositionPenalty: getOutOfPositionPenalty(p, slot.naturalPos, rank),
     });
   });
 
@@ -273,13 +389,16 @@ export function resolveSquadLineup(
       if (inv) {
         const p = playersDb.find((item) => item.id === inv.playerId);
         if (p) {
-          const ranked = getRankedPlayer(p, inv.rank ?? 0, inv.level);
+          const rank = inv.rank ?? 0;
+          const ranked = getRankedPlayer(p, rank, inv.level);
+          const posPenalty = getOutOfPositionPenalty(p, slot.naturalPos, rank);
+          const effectiveSlotOvr = Math.max(1, ranked.ovr - posPenalty);
           const customLevels = inv.playstyleLevels ?? squad.lineupPlaystyleLevels?.[instId];
           return {
             role: slot.simRole,
             slotLabel: slot.label,
             name: p.shortName,
-            ovr: ranked.ovr,
+            ovr: effectiveSlotOvr,
             pace: ranked.pace,
             shooting: ranked.shooting,
             passing: ranked.passing,
@@ -461,16 +580,30 @@ export function remapSquadToFormation(
     .map(([, instId]) => instId)
     .filter((id) => !assignedInstances.has(id));
 
-  const getPlayerPos = (instId: string): Position | null => {
+  const getPlayerObj = (instId: string): Player | null => {
     const inv = invMap.get(instId);
     if (!inv) return null;
-    return playerMap.get(inv.playerId)?.position ?? null;
+    return playerMap.get(inv.playerId) ?? null;
   };
 
   // Pass 2: Match remaining starters to slots with exact natural position fit
   targetDef.slots.forEach((slot) => {
     if (newPositions[slot.key]) return;
-    const idx = remainingStarters.findIndex((id) => getPlayerPos(id) === slot.naturalPos);
+    const idx = remainingStarters.findIndex((id) => getPlayerObj(id)?.position === slot.naturalPos);
+    if (idx >= 0) {
+      const [chosen] = remainingStarters.splice(idx, 1);
+      newPositions[slot.key] = chosen;
+      assignedInstances.add(chosen);
+    }
+  });
+
+  // Pass 2.5: Match remaining starters to slots matching their Alternate Positions
+  targetDef.slots.forEach((slot) => {
+    if (newPositions[slot.key]) return;
+    const idx = remainingStarters.findIndex((id) => {
+      const p = getPlayerObj(id);
+      return p ? getPlayerAltPositions(p).includes(slot.naturalPos) : false;
+    });
     if (idx >= 0) {
       const [chosen] = remainingStarters.splice(idx, 1);
       newPositions[slot.key] = chosen;
@@ -482,7 +615,7 @@ export function remapSquadToFormation(
   targetDef.slots.forEach((slot) => {
     if (newPositions[slot.key]) return;
     const idx = remainingStarters.findIndex((id) => {
-      const pos = getPlayerPos(id);
+      const pos = getPlayerObj(id)?.position;
       return pos ? getPositionCategory(pos) === slot.category : false;
     });
     if (idx >= 0) {

@@ -4,10 +4,12 @@ import { X, Zap, ArrowUpCircle, CircleDollarSign, Gem, Crown, Check } from 'luci
 interface OwnerStudioModalProps {
   username: string;
   playstylePoints: number;
+  fomoPoints?: number;
   rankUpPoints: number;
   coins: number;
   gems: number;
   onGrantPp: (amount: number) => void;
+  onGrantFp?: (amount: number) => void;
   onGrantRankUp?: (amount: number) => void;
   onGrantCoins?: (amount: number) => void;
   onGrantGems?: (amount: number) => void;
@@ -17,10 +19,12 @@ interface OwnerStudioModalProps {
 export const OwnerStudioModal: React.FC<OwnerStudioModalProps> = ({
   username,
   playstylePoints,
+  fomoPoints = 0,
   rankUpPoints,
   coins,
   gems,
   onGrantPp,
+  onGrantFp,
   onGrantRankUp,
   onGrantCoins,
   onGrantGems,
@@ -75,6 +79,12 @@ export const OwnerStudioModal: React.FC<OwnerStudioModalProps> = ({
 
         {/* Current Owner Balances */}
         <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+          <div className="rounded-xl bg-slate-950/90 border border-orange-500/50 px-3 py-2 flex items-center justify-between col-span-2">
+            <span className="text-slate-300 font-sans font-bold flex items-center gap-1.5">
+              <span>🔥</span> FOMO Points (FP)
+            </span>
+            <span className="font-black text-orange-200 tabular-nums">{fomoPoints.toLocaleString()} FP</span>
+          </div>
           <div className="rounded-xl bg-slate-950/90 border border-yellow-400/40 px-3 py-2 flex items-center justify-between">
             <span className="text-slate-400 font-sans font-bold">PlayStyle Pts</span>
             <span className="font-black text-yellow-300 tabular-nums">⚡ {playstylePoints.toLocaleString()}</span>
@@ -95,10 +105,24 @@ export const OwnerStudioModal: React.FC<OwnerStudioModalProps> = ({
 
         {/* Grant Actions */}
         <div className="flex flex-col gap-2.5">
+          {onGrantFp && (
+            <button
+              type="button"
+              onClick={() => handleGrant('+500 FOMO Points (FP)', () => onGrantFp(500))}
+              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-orange-500 via-red-500 to-amber-500 hover:brightness-110 text-white font-black text-xs uppercase tracking-wider shadow-[0_0_22px_rgba(249,115,22,0.45)] flex items-center justify-between transition-all cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <span className="text-sm">🔥</span>
+                Grant FOMO Points
+              </span>
+              <span className="font-mono bg-black/25 px-2.5 py-0.5 rounded-lg text-orange-200">+500 FP</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => handleGrant('+500 PP to Club', () => onGrantPp(500))}
-            className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-yellow-400 via-amber-400 to-orange-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider shadow-[0_0_22px_rgba(250,204,21,0.4)] flex items-center justify-between transition-all cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-yellow-400 via-amber-400 to-orange-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider shadow-[0_0_18px_rgba(250,204,21,0.35)] flex items-center justify-between transition-all cursor-pointer"
           >
             <span className="flex items-center gap-2">
               <Zap className="w-4 h-4 fill-slate-950" />

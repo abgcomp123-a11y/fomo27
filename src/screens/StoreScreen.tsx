@@ -1,15 +1,56 @@
-import React, { useState } from 'react';
-import { ShoppingBag, Coins, Gem, Flame, Cpu, Ticket } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ShoppingBag, Coins, Gem, Flame, Cpu, Ticket, Snowflake, Clock, CheckCircle2, Lock, Sparkles } from 'lucide-react';
+import { BADGE_STORE_EXPIRES_AT, CLUB_BADGES, WINTER_BADGE_ID } from '../types';
 
 interface StoreScreenProps {
   coins: number;
   gems: number;
+  fomoPoints?: number;
+  ownedBadges?: string[];
+  equippedBadgeId?: string | null;
   onOpenPack: (packName: string, costType: 'coins' | 'gems', costAmount: number, guaranteedOvr: number) => void;
   onBuyVouchers: (costGems: number, count: number) => void;
+  onBuyBadge?: (badgeId: string, costFp: number) => void;
+  onEquipBadge?: (badgeId: string | null) => void;
 }
 
-export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPack, onBuyVouchers }) => {
+function formatBadgeCountdown(msRemaining: number): string {
+  if (msRemaining <= 0) return '0d 0h';
+  const totalSeconds = Math.floor(msRemaining / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  return `${hours}h ${mins}m`;
+}
+
+export const StoreScreen: React.FC<StoreScreenProps> = ({
+  coins,
+  gems,
+  fomoPoints = 0,
+  ownedBadges = [],
+  equippedBadgeId = null,
+  onOpenPack,
+  onBuyVouchers,
+  onBuyBadge,
+  onEquipBadge,
+}) => {
   const [notice, setNotice] = useState<string | null>(null);
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowTs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const winterBadge = CLUB_BADGES[WINTER_BADGE_ID];
+  const msRemaining = Math.max(0, BADGE_STORE_EXPIRES_AT - nowTs);
+  const isBadgeExpired = nowTs >= BADGE_STORE_EXPIRES_AT;
+  const ownsWinterBadge = ownedBadges.includes(WINTER_BADGE_ID);
+  const isWinterEquipped = equippedBadgeId === WINTER_BADGE_ID;
+  const canAffordWinterBadge = fomoPoints >= winterBadge.costFp;
 
   const packs = [
     {
@@ -71,13 +112,161 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({ coins, gems, onOpenPac
         <h2 className="text-lg font-black tracking-tight flex items-center gap-2">
           <ShoppingBag className="w-4 h-4 text-cyan-400" /> STORE
         </h2>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           {notice && (
             <span className="text-xs font-bold text-amber-300 bg-amber-500/15 border border-amber-500/35 px-3 py-1 rounded-lg">
               {notice}
             </span>
           )}
-          <span className="text-xs text-slate-400 font-semibold">Packs &amp; Bundles (+Bonus Event Shards)</span>
+          <span className="text-xs text-slate-400 font-semibold">Packs, Bundles &amp; Season 1 Club Badge</span>
+        </div>
+      </div>
+
+      {/* ❄️ Exclusive Season 1 Club Badge (200 FP — Limited 35-Day Store Showcase) */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#071a2d] via-[#0b2642] to-[#081326] border-2 border-cyan-400/70 p-4 sm:p-5 shadow-[0_0_38px_rgba(34,211,238,0.28)]">
+        <div className="absolute -top-16 -right-16 w-56 h-56 rounded-full bg-cyan-400/15 blur-3xl pointer-events-none" />
+        <div className="absolute -bottom-16 -left-16 w-48 h-48 rounded-full bg-sky-500/15 blur-3xl pointer-events-none" />
+
+        <div className="relative flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
+            {/* Custom Frosty Cyan/Ice-Blue Shield with Glowing Snowflake */}
+            <div className="relative shrink-0 flex items-center justify-center w-24 h-28">
+              <div className="absolute inset-0 bg-cyan-400/30 blur-xl rounded-full animate-pulse" />
+              <svg viewBox="0 0 100 115" className="relative w-24 h-28 drop-shadow-[0_0_16px_rgba(34,211,238,0.75)]">
+                <defs>
+                  <linearGradient id="winterShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#67e8f9" />
+                    <stop offset="50%" stopColor="#0ea5e9" />
+                    <stop offset="100%" stopColor="#1e3a8a" />
+                  </linearGradient>
+                  <linearGradient id="winterBorderGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stopColor="#ecfeff" />
+                    <stop offset="100%" stopColor="#22d3ee" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M50 4 L92 18 V54 C92 82 72 101 50 111 C28 101 8 82 8 54 V18 Z"
+                  fill="url(#winterShieldGrad)"
+                  stroke="url(#winterBorderGrad)"
+                  strokeWidth="4"
+                />
+                <path
+                  d="M50 13 L83 24 V53 C83 76 67 92 50 100 C33 92 17 76 17 53 V24 Z"
+                  fill="rgba(8, 25, 48, 0.45)"
+                  stroke="rgba(165, 243, 252, 0.55)"
+                  strokeWidth="1.5"
+                />
+              </svg>
+              <div className="absolute inset-0 flex items-center justify-center pb-1">
+                <Snowflake className="w-10 h-10 text-cyan-100 drop-shadow-[0_0_12px_rgba(255,255,255,0.95)]" />
+              </div>
+              <span className="absolute -bottom-1 px-2 py-0.5 rounded-full bg-cyan-400 text-slate-950 font-black text-[9px] uppercase tracking-widest shadow-md">
+                Season 1
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-cyan-400/20 border border-cyan-300/60 text-cyan-200 text-[10px] font-black uppercase tracking-wider">
+                  <Sparkles className="w-3 h-3 text-cyan-300" />
+                  ❄️ Exclusive Season 1 Club Badge ({winterBadge.costFp} FP)
+                </span>
+                {isBadgeExpired ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-200 text-[10px] font-black uppercase tracking-wider">
+                    <Lock className="w-3 h-3" /> LEFT STORE — SEASON 1 EXCLUSIVE
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-black tracking-wide">
+                    <Clock className="w-3 h-3 text-amber-300" />
+                    ⏳ Leaving Store in {formatBadgeCountdown(msRemaining)}!
+                  </span>
+                )}
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center justify-center sm:justify-start gap-2">
+                <span>❄️ {winterBadge.name}</span>
+              </h3>
+              <p className="text-xs sm:text-sm text-cyan-100/90 max-w-xl">
+                Season 1 Limited-Time Club Badge. Active in your Club for 35 days before leaving both the Store and Clubs when Season 1 ends!
+              </p>
+
+              {/* Perk Pills */}
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-1">
+                <span className="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 text-[11px] font-black">
+                  +{winterBadge.ovrBonus} Team OVR
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-200 text-[11px] font-black">
+                  +{winterBadge.paceBonus} PACE (Starting XI)
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[11px] font-black">
+                  +{winterBadge.dribblingBonus} DRIBBLING (Starting XI)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Action Column */}
+          <div className="flex flex-col items-center md:items-end gap-2 shrink-0 w-full md:w-auto">
+            <div className="flex items-center gap-1.5 text-xs font-mono font-bold text-orange-200 bg-slate-950/80 border border-orange-500/40 px-3 py-1 rounded-xl">
+              <span>🔥 Your Balance:</span>
+              <span className="text-orange-300 font-black">{fomoPoints.toLocaleString()} FP</span>
+            </div>
+
+            {isBadgeExpired ? (
+              <div className="px-4 py-2.5 rounded-xl bg-slate-900/90 border border-rose-500/40 text-rose-300 text-xs font-black uppercase tracking-wider flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" />
+                LEFT STORE &amp; CLUB — SEASON 1 ENDED
+              </div>
+            ) : ownsWinterBadge ? (
+              <div className="flex flex-col items-center md:items-end gap-1.5 w-full md:w-auto">
+                <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4" /> Owned in Club (Season 1 Active)
+                </span>
+                {onEquipBadge && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onEquipBadge(isWinterEquipped ? null : WINTER_BADGE_ID);
+                      setNotice(
+                        isWinterEquipped
+                          ? 'Unequipped Winter Badge.'
+                          : '❄️ Equipped Winter Badge! +2 Team OVR, +4 PACE & +3 DRIBBLING active!'
+                      );
+                    }}
+                    className={`w-full md:w-auto px-5 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-all cursor-pointer ${
+                      isWinterEquipped
+                        ? 'bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-400/60'
+                        : 'bg-gradient-to-r from-cyan-400 via-sky-400 to-blue-500 text-slate-950 hover:brightness-110 shadow-[0_0_20px_rgba(34,211,238,0.5)]'
+                    }`}
+                  >
+                    {isWinterEquipped ? 'Equipped ✓ (Tap to Unequip)' : 'Equip Winter Badge ❄️'}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!canAffordWinterBadge}
+                onClick={() => {
+                  if (!canAffordWinterBadge) {
+                    setNotice('Not enough FOMO Points! Earn +100 FP every 6 Stars in Division Rivals.');
+                    return;
+                  }
+                  if (onBuyBadge) {
+                    onBuyBadge(WINTER_BADGE_ID, winterBadge.costFp);
+                    setNotice('❄️ Unlocked & Equipped Winter Badge! +2 Team OVR & +4 PAC / +3 DRI active!');
+                  }
+                }}
+                className={`w-full md:w-auto px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 ${
+                  canAffordWinterBadge
+                    ? 'bg-gradient-to-r from-cyan-400 via-sky-400 to-blue-500 hover:brightness-110 text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.55)] cursor-pointer active:scale-95'
+                    : 'bg-slate-800/90 text-slate-400 border border-slate-700 cursor-not-allowed'
+                }`}
+              >
+                <span>🔥 Unlock for {winterBadge.costFp} FP</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

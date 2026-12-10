@@ -84,7 +84,7 @@ export const FORMATION_433_SLOTS: FormationSlotSpec[] = [
 ];
 
 export const ALL_FORMATIONS: FormationDefinition[] = [
-  // ==================== 4-DEFENDER FORMATIONS (13) ====================
+  // ==================== 4-DEFENDER FORMATIONS (14) ====================
   {
     id: '4-3-3',
     name: '4-3-3',
@@ -186,6 +186,22 @@ export const ALL_FORMATIONS: FormationDefinition[] = [
       slot('ST1', 'ST', 'ST', 'FWD', 'FWD', '37%', '86%', -2, -7.5, 'p_mbappe_124'),
       slot('ST2', 'ST', 'ST', 'FWD', 'FWD', '63%', '86%', -2, 7.5, 'p_haaland_123'),
       slot('RW', 'RW', 'RW', 'FWD', 'FWD', '86%', '78%', -4.5, 20, 'p_messi_122'),
+    ],
+  },
+  {
+    id: '4-2-4 Attack',
+    name: '4-2-4 Attack',
+    group: '4-Defender',
+    subtitle: '2 CAM Playmakers · LW · 2 ST · RW',
+    slots: [
+      GK_SLOT,
+      ...BACK_4,
+      slot('CAM1', 'CAM', 'CAM', 'MID', 'MID', '34%', '56%', -11.5, -9.5, 'p_wirtz_122'),
+      slot('CAM2', 'CAM', 'CAM', 'MID', 'MID', '66%', '56%', -11.5, 9.5, 'p_zidane_124'),
+      slot('LW', 'LW', 'LW', 'FWD', 'FWD', '13%', '78%', -4.5, -20, 'p_vinicius_123'),
+      slot('RW', 'RW', 'RW', 'FWD', 'FWD', '87%', '78%', -4.5, 20, 'p_messi_122'),
+      slot('ST1', 'ST', 'ST', 'FWD', 'FWD', '37%', '87%', -2, -7.5, 'p_mbappe_124'),
+      slot('ST2', 'ST', 'ST', 'FWD', 'FWD', '63%', '87%', -2, 7.5, 'p_haaland_123'),
     ],
   },
   {

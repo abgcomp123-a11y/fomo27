@@ -40,6 +40,7 @@ export interface Player {
   name: string;
   shortName: string;
   position: Position;
+  altPositions?: Position[];
   ovr: number;
   rarity: Rarity;
   club: string;
@@ -141,7 +142,29 @@ export interface DivisionRank {
   vsaStars?: number;
 }
 
-export type ScreenType = 'home' | 'draft' | 'myclub' | 'play' | 'market' | 'store' | 'quests' | 'signings';
+export type ScreenType = 'home' | 'draft' | 'myclub' | 'play' | 'christmas' | 'market' | 'store' | 'quests' | 'signings';
+
+export type ChristmasSkillGameId = 'shoot_1v1' | 'pass_2v1' | 'free_kick';
+export type ChristmasMatchScenarioId = 'up_1_0_30' | 'down_0_1_0' | 'tied_0_0_60';
+
+export interface ChristmasDailyProgress {
+  date: string;
+  node1Done: boolean;
+  node2Done: boolean;
+  node3Done: boolean;
+  giftClaimedToday: boolean;
+}
+
+export interface ChristmasMatchChallenge {
+  nodeIndex: 1 | 2 | 3;
+  kind: 'skill' | 'match';
+  skillGameId?: ChristmasSkillGameId;
+  scenarioId?: ChristmasMatchScenarioId;
+  title: string;
+  subtitle: string;
+  targetGoals?: number;
+  totalAttempts?: number;
+}
 
 export interface MatchPlayerSpec {
   role: 'GK' | 'DEF' | 'MID' | 'FWD';
@@ -341,13 +364,53 @@ export interface CloudUserProfile {
   divisionRank: DivisionRank;
   h2hStars: number;
   vsaStars: number;
+  totalStars?: number;
   highestH2hTierIndex: number;
   highestVsaTierIndex: number;
   h2hWinStreak: number;
   vsaWinStreak: number;
   draftPity: DraftPityState;
   claimedSignings: string[];
+  fomoPoints?: number;
+  claimedFpMilestones?: number[];
+  ownedBadges?: string[];
+  equippedBadgeId?: string | null;
+  dailyLoginStreak?: number;
+  christmasProgress?: ChristmasDailyProgress;
+  christmasGiftClaimCount?: number;
   isOwner?: boolean;
   updatedAt: number;
 }
+
+export const BADGE_STORE_EXPIRES_AT = new Date("2027-01-14T23:59:59Z").getTime();
+export const CHRISTMAS_EVENT_EXPIRES_AT = new Date("2027-01-14T23:59:59Z").getTime();
+export const WINTER_BADGE_ID = 'winter_badge';
+
+export interface ClubBadge {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  ovrBonus: number;
+  paceBonus: number;
+  dribblingBonus: number;
+  costFp: number;
+  season: string;
+  expiresAt: number;
+}
+
+export const CLUB_BADGES: Record<string, ClubBadge> = {
+  [WINTER_BADGE_ID]: {
+    id: WINTER_BADGE_ID,
+    name: 'Winter Badge',
+    description: 'Season 1 Exclusive Frost Shield. Grants +2 Team OVR, +4 PACE and +3 DRIBBLING in live matches!',
+    icon: '❄️',
+    ovrBonus: 2,
+    paceBonus: 4,
+    dribblingBonus: 3,
+    costFp: 200,
+    season: 'Season 1',
+    expiresAt: BADGE_STORE_EXPIRES_AT,
+  },
+};
 

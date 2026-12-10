@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChristmasDailyProgress,
   DivisionRank,
   InventoryItem,
   OnlineMatchConfig,
@@ -8,6 +9,7 @@ import {
 } from '../types';
 import { PLAYERS_DATABASE } from '../data/players';
 import { TeamOvrBreakdown, resolveSquadLineup } from '../utils/teamOvr';
+import { formatChristmasExpiryBadge, getDailyChristmasSchedule } from '../utils/christmasEvent';
 import {
   cleanupStaleMatches,
   clearActiveMatchFromStorage,
@@ -46,6 +48,12 @@ import {
   LogIn,
   Star,
   Flame,
+  Snowflake,
+  Sparkles,
+  ArrowLeft,
+  Clock,
+  ChevronRight,
+  Gift,
 } from 'lucide-react';
 
 interface PlayScreenProps {
@@ -60,6 +68,12 @@ interface PlayScreenProps {
   userInventory: InventoryItem[];
   currentUsername: string | null;
   isGuest?: boolean;
+  fomoPoints?: number;
+  claimedFpMilestones?: number[];
+  christmasProgress: ChristmasDailyProgress;
+  onOpenChristmasEvent: () => void;
+  onBackToLobby: () => void;
+  onClaimFpMilestone?: (milestone: number) => void;
   onRequireAuth: (mode?: 'login' | 'register') => void;
   onStartMatch: (
     mode: 'vs_attack' | 'h2h',
@@ -79,9 +93,16 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   userInventory,
   currentUsername,
   isGuest = false,
+  fomoPoints = 0,
+  claimedFpMilestones = [],
+  christmasProgress,
+  onOpenChristmasEvent,
+  onBackToLobby,
+  onClaimFpMilestone,
   onRequireAuth,
   onStartMatch,
 }) => {
+  const [activePlayTab, setActivePlayTab] = useState<'live_events' | 'division_rivals'>('live_events');
   const [h2hPanel, setH2hPanel] = useState<'none' | 'quick' | 'friend'>('none');
   const [guestPromptOpen, setGuestPromptOpen] = useState<'none' | 'h2h' | 'vsa'>('none');
   const [waitingRoomId, setWaitingRoomId] = useState<string | null>(null);
@@ -444,10 +465,195 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
   const bestTier = h2hStars >= vsaStars ? h2hTier : vsaTier;
   const bestStars = Math.max(h2hStars, vsaStars);
 
+  const totalStars = (h2hStars || 0) + (vsaStars || 0);
+  const nextMilestone = Math.floor(totalStars / 6) * 6 + 6;
+  const starsInCycle = totalStars % 6;
+
+  const unclaimedMilestones: number[] = [];
+  for (let m = 6; m <= totalStars; m += 6) {
+    if (!claimedFpMilestones.includes(m)) {
+      unclaimedMilestones.push(m);
+    }
+  }
+  const hasClaimable = unclaimedMilestones.length > 0;
+
+  const christmasExpiry = formatChristmasExpiryBadge();
+  const dailySchedule = getDailyChristmasSchedule();
+  const christmasDoneCount =
+    (christmasProgress.node1Done ? 1 : 0) +
+    (christmasProgress.node2Done ? 1 : 0) +
+    (christmasProgress.node3Done ? 1 : 0);
+
   return (
-    <div className="min-h-[100dvh] w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 pb-28 flex flex-col gap-5 overflow-y-auto [-webkit-overflow-scrolling:touch] text-white animate-in fade-in duration-300">
-      {/* Star-Based Division Rivals Header */}
-      <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border border-amber-500/40 px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
+    <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-3 pb-24 flex flex-col gap-4 md:min-h-[calc(100dvh-7.25rem)] text-white animate-in fade-in duration-300">
+      {activePlayTab === 'live_events' ? (
+        <div className="flex-1 flex flex-col justify-center gap-4 py-1">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
+                PLAY Hub · Live Events
+              </span>
+              <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+                Featured Seasonal Events
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePlayTab('division_rivals')}
+              className="px-3.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-amber-500/40 text-xs font-black text-amber-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              Go to Division Rivals
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* Prominent 🎄 Christmas Event Showcase Card (Left-Center) */}
+            <div className="lg:col-span-7 flex flex-col gap-2.5">
+              <div
+                onClick={onOpenChristmasEvent}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenChristmasEvent();
+                  }
+                }}
+                className="relative flex-1 min-h-[260px] rounded-3xl bg-gradient-to-br from-rose-950 via-[#10261b] to-sky-950 border-2 border-rose-400/65 hover:border-amber-300 p-5 sm:p-6 shadow-[0_0_38px_rgba(244,63,94,0.28)] cursor-pointer group transition-all flex flex-col justify-between gap-4 overflow-hidden"
+              >
+                {/* Decorative Winter Glows */}
+                <div className="absolute -right-10 -top-10 w-52 h-52 rounded-full bg-cyan-400/15 blur-2xl pointer-events-none" />
+                <div className="absolute -left-10 -bottom-10 w-44 h-44 rounded-full bg-rose-500/20 blur-2xl pointer-events-none" />
+
+                <div className="relative z-10 flex items-start justify-between gap-3">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/25 border border-rose-300/60 text-[10px] font-black uppercase tracking-widest text-rose-100">
+                      <Snowflake className="w-3.5 h-3.5 text-cyan-200 animate-spin" style={{ animationDuration: '12s' }} />
+                      Seasonal Live Event
+                    </div>
+                    <h3 className="text-2xl sm:text-3xl font-black text-white mt-2 tracking-tight">
+                      🎄 Christmas Event
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-200/90 mt-1 max-w-md">
+                      Complete today&apos;s 2 randomized Skill Games + Clutch Final Match vs Winter All-Stars (118+ OVR) to unlock your daily Gift Box!
+                    </p>
+                  </div>
+                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-rose-500/30 via-amber-400/25 to-cyan-500/30 border border-amber-300/70 flex items-center justify-center text-3xl shadow-xl shrink-0 group-hover:scale-110 transition-transform">
+                    🎁
+                  </div>
+                </div>
+
+                {/* Today's Challenge Snapshot */}
+                <div className="relative z-10 grid grid-cols-3 gap-2">
+                  <div
+                    className={`rounded-xl border px-2.5 py-2 ${
+                      christmasProgress.node1Done
+                        ? 'bg-emerald-500/20 border-emerald-400/60'
+                        : 'bg-slate-950/75 border-white/15'
+                    }`}
+                  >
+                    <p className="text-[9px] font-black uppercase text-slate-400">Node 1</p>
+                    <p className="text-[11px] font-black text-white truncate">{dailySchedule.node1.shortTitle}</p>
+                    <p className="text-[9px] font-bold text-emerald-300 mt-0.5">
+                      {christmasProgress.node1Done ? 'Cleared ✓' : '3/5 Goals'}
+                    </p>
+                  </div>
+                  <div
+                    className={`rounded-xl border px-2.5 py-2 ${
+                      christmasProgress.node2Done
+                        ? 'bg-emerald-500/20 border-emerald-400/60'
+                        : 'bg-slate-950/75 border-white/15'
+                    }`}
+                  >
+                    <p className="text-[9px] font-black uppercase text-slate-400">Node 2</p>
+                    <p className="text-[11px] font-black text-white truncate">{dailySchedule.node2.shortTitle}</p>
+                    <p className="text-[9px] font-bold text-emerald-300 mt-0.5">
+                      {christmasProgress.node2Done ? 'Cleared ✓' : '3/5 Goals'}
+                    </p>
+                  </div>
+                  <div
+                    className={`rounded-xl border px-2.5 py-2 ${
+                      christmasProgress.node3Done
+                        ? 'bg-emerald-500/20 border-emerald-400/60'
+                        : 'bg-slate-950/75 border-white/15'
+                    }`}
+                  >
+                    <p className="text-[9px] font-black uppercase text-slate-400">Final Match</p>
+                    <p className="text-[11px] font-black text-amber-200 truncate">{dailySchedule.node3.shortTitle}</p>
+                    <p className="text-[9px] font-bold text-cyan-300 mt-0.5">
+                      {christmasProgress.node3Done ? 'Won ✓' : '118+ AI'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="relative z-10 flex items-center justify-between gap-3 pt-2 border-t border-white/15">
+                  <div className="flex items-center gap-2 text-xs font-bold text-cyan-200">
+                    <Gift className="w-4 h-4 text-amber-300" />
+                    <span>
+                      Daily Progress: <strong className="font-mono text-white">{christmasDoneCount}/3</strong>
+                      {christmasProgress.giftClaimedToday ? ' · Gift Claimed ✓' : ''}
+                    </span>
+                  </div>
+                  <span className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1 group-hover:brightness-110">
+                    Enter Event
+                    <ChevronRight className="w-4 h-4" />
+                  </span>
+                </div>
+              </div>
+
+              {/* Live Countdown Badge Underneath */}
+              <div className="w-fit inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-950/85 border border-cyan-400/60 text-xs font-black text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.22)]">
+                <Clock className="w-3.5 h-3.5 text-cyan-300" />
+                <span>{christmasExpiry.label}</span>
+              </div>
+            </div>
+
+            {/* Right Panel: Quick Division Rivals & FP Summary */}
+            <div className="lg:col-span-5 flex flex-col gap-3 justify-between rounded-3xl bg-gradient-to-br from-slate-900 via-[#0b1326] to-slate-950 border border-slate-700/80 p-5 shadow-xl">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+                    Competitive &amp; Badges
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-orange-500/20 border border-orange-400/50 text-[10px] font-black text-orange-200 font-mono">
+                    🔥 {fomoPoints} FP
+                  </span>
+                </div>
+                <h3 className="text-lg font-black text-white mt-1.5">
+                  Division Rivals &amp; FOMO Milestones
+                </h3>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  Climb VSA and Head-to-Head Star ranks, claim +100 🔥 FP every 6 Stars, and unlock the Season 1 ❄️ Winter Badge (+2 OVR).
+                </p>
+
+                <div className="mt-4 space-y-2">
+                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-200">VS Attack Rank</span>
+                    <span className="text-xs font-black font-mono text-white">{formatDivisionWithStars(vsaStars)}</span>
+                  </div>
+                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-xs font-bold text-cyan-200">Head-to-Head Rank</span>
+                    <span className="text-xs font-black font-mono text-white">{formatDivisionWithStars(h2hStars)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActivePlayTab('division_rivals')}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 text-white font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Trophy className="w-4 h-4" />
+                Open Division Rivals (H2H &amp; VSA)
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Star-Based Division Rivals Header */}
+          <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border border-amber-500/40 px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400 shrink-0 shadow-[0_0_16px_rgba(251,191,36,0.3)]">
             <Trophy className="w-5 h-5" />
@@ -477,6 +683,62 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
             <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
             <span>{bestTier.isChampion ? bestStars : `${bestStars}★`}</span>
           </div>
+        </div>
+      </div>
+
+      {/* FOMO Points 6-Star Milestone Banner (Every 6 Stars = +100 FP) */}
+      <div className="rounded-2xl bg-gradient-to-r from-orange-950/80 via-slate-900 to-amber-950/80 border border-orange-500/50 p-4 shadow-[0_0_24px_rgba(249,115,22,0.25)] flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="flex items-center gap-3 w-full sm:w-auto">
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-orange-500 via-amber-400 to-yellow-500 text-slate-950 flex items-center justify-center font-black text-2xl shrink-0 shadow-[0_0_18px_rgba(249,115,22,0.6)]">
+            🔥
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-black uppercase tracking-wider text-orange-300">
+                FOMO Points Milestone
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-orange-500/20 text-orange-200 border border-orange-400/40">
+                Every 6 Stars = +100 FP
+              </span>
+            </div>
+            <p className="text-sm font-black text-white mt-0.5">
+              🔥 FOMO Points Milestone:{' '}
+              <span className="text-amber-300 font-mono">{starsInCycle} / 6 ⭐</span>
+              <span className="text-slate-400 font-normal text-xs ml-2">
+                (Total Stars: <strong className="text-white font-mono">{totalStars}★</strong>)
+              </span>
+            </p>
+            <p className="text-[11px] text-slate-300 mt-0.5">
+              Next Milestone: <strong className="text-amber-200">{nextMilestone}★</strong> →{' '}
+              <span className="text-orange-300 font-bold">+100 FP</span> · Spend FP in the Store for Season Badges!
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 w-full sm:w-auto justify-end shrink-0">
+          {hasClaimable ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (onClaimFpMilestone) {
+                  unclaimedMilestones.forEach((m) => onClaimFpMilestone(m));
+                }
+              }}
+              className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 via-amber-400 to-yellow-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider shadow-[0_0_24px_rgba(249,115,22,0.7)] animate-pulse flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95"
+            >
+              <span>CLAIM +{unclaimedMilestones.length * 100} FP 🔥</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start bg-slate-950/70 border border-orange-500/20 px-3 py-1.5 rounded-xl">
+              <div className="w-28 sm:w-36 h-2 rounded-full bg-slate-800 overflow-hidden border border-white/10">
+                <div
+                  className="h-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all duration-300"
+                  style={{ width: `${(starsInCycle / 6) * 100}%` }}
+                />
+              </div>
+              <span className="text-xs font-mono font-bold text-orange-200">{starsInCycle}/6 ⭐</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1076,6 +1338,55 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({
           </div>
         </div>
       )}
+        </>
+      )}
+
+      {/* Persistent PLAY Hub Bottom Bar (Live events + Division rivals + Back to Lobby) */}
+      <div className="fixed bottom-0 left-0 right-0 z-50 h-14 sm:h-[58px] bg-[#070b14]/95 backdrop-blur-md border-t border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onBackToLobby}
+          className="flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/60 text-xs font-black uppercase tracking-wider text-slate-200 hover:text-amber-300 transition-all shrink-0 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span className="hidden sm:inline">Back to Lobby</span>
+          <span className="sm:hidden">Lobby</span>
+        </button>
+
+        <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => setActivePlayTab('live_events')}
+            className={`flex items-center gap-2 px-4 sm:px-6 py-2 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all cursor-pointer ${
+              activePlayTab === 'live_events'
+                ? 'bg-gradient-to-r from-rose-500/30 to-cyan-500/25 border border-cyan-300/70 text-white shadow-[0_0_18px_rgba(34,211,238,0.28)]'
+                : 'bg-slate-900/70 border border-slate-800 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Sparkles className={`w-4 h-4 ${activePlayTab === 'live_events' ? 'text-cyan-300' : 'text-slate-400'}`} />
+            <span>Live events</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePlayTab('division_rivals')}
+            className={`flex items-center gap-2 px-4 sm:px-6 py-2 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all cursor-pointer ${
+              activePlayTab === 'division_rivals'
+                ? 'bg-amber-500/25 border border-amber-400/70 text-amber-200 shadow-[0_0_18px_rgba(251,191,36,0.28)]'
+                : 'bg-slate-900/70 border border-slate-800 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Trophy className={`w-4 h-4 ${activePlayTab === 'division_rivals' ? 'text-amber-300' : 'text-slate-400'}`} />
+            <span>Division rivals</span>
+          </button>
+        </div>
+
+        <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-cyan-300 bg-slate-900/80 border border-cyan-500/30 px-3 py-1.5 rounded-xl shrink-0">
+          <span>OVR</span>
+          <strong className="text-white">{teamOvr}</strong>
+        </div>
+      </div>
     </div>
   );
 };
+

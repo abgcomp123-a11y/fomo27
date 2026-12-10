@@ -10,12 +10,15 @@ import {
   MatchRewardSummary,
   VsaOnlineConfig,
   PlayerPlayStyle,
+  ChristmasMatchChallenge,
   getVsaChanceOdds,
+  BADGE_STORE_EXPIRES_AT,
 } from '../types';
 import { getPlayStyleTier, getPlayerPlayStyles } from '../data/playStyles';
 import { PLAYERS_DATABASE } from '../data/players';
 import { ALL_FORMATIONS, BENCH_SLOT_COUNT, buildAiOpponentLineup, getPositionCategory } from '../data/formations';
 import { getRankedPlayer, resolveSquadLineup } from '../utils/teamOvr';
+import { CHRISTMAS_MATCH_SCENARIOS, buildWinterAllStarsLineup } from '../utils/christmasEvent';
 import {
   attachRoomPresence,
   attachVsaRoomPresence,
@@ -73,6 +76,8 @@ interface MatchEngineProps {
   onlineConfig?: OnlineMatchConfig;
   onlineVsaConfig?: VsaOnlineConfig;
   rewardSummary?: MatchRewardSummary | null;
+  equippedBadgeId?: string | null;
+  christmasChallenge?: ChristmasMatchChallenge | null;
   onFinishMatch: (userScore: number, oppScore: number, won: boolean) => void;
   onExit: () => void;
 }
@@ -84,6 +89,7 @@ interface SimPlayer {
   name: string;
   ovr: number;
   pace: number;
+  dribbling?: number;
   shooting: number;
   passing: number;
   stamina: number;
@@ -223,9 +229,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   onlineConfig,
   onlineVsaConfig,
   rewardSummary,
+  equippedBadgeId = null,
+  christmasChallenge = null,
   onFinishMatch,
   onExit,
 }) => {
+  const isChristmasSkill = christmasChallenge?.kind === 'skill';
+  const isChristmasMatch = christmasChallenge?.kind === 'match';
+  const initialScenarioMeta = isChristmasMatch
+    ? CHRISTMAS_MATCH_SCENARIOS[christmasChallenge?.scenarioId ?? 'down_0_1_0']
+    : null;
+
   const isOnlineH2H = Boolean(onlineConfig);
   const isOnlineVsa = Boolean(onlineVsaConfig);
   const isOnline = isOnlineH2H || isOnlineVsa;
@@ -234,8 +248,26 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
 
   const [matchState, setMatchState] = useState<'playing' | 'paused' | 'halftime' | 'ended'>('playing');
-  const [score, setScore] = useState({ user: 0, opp: 0 });
-  const [matchTime, setMatchTime] = useState(mode === 'vs_attack' ? 90 : 0);
+  const [score, setScore] = useState(() => ({
+    user: initialScenarioMeta ? initialScenarioMeta.initialUserScore : 0,
+    opp: initialScenarioMeta ? initialScenarioMeta.initialOppScore : 0,
+  }));
+  const [matchTime, setMatchTime] = useState(() =>
+    mode === 'vs_attack' ? 90 : initialScenarioMeta ? initialScenarioMeta.startMinute : 0
+  );
+  const [skillAttemptHud, setSkillAttemptHud] = useState(1);
+  const [extraTimeHud, setExtraTimeHud] = useState(false);
+  const [penaltyHud, setPenaltyHud] = useState<{
+    active: boolean;
+    round: number;
+    turn: 'user_kick' | 'user_save';
+    userHistory: ('goal' | 'miss')[];
+    oppHistory: ('goal' | 'miss')[];
+    userScore: number;
+    oppScore: number;
+    statusText: string;
+  } | null>(null);
+  const [penaltySubText, setPenaltySubText] = useState<string | null>(null);
   const [vsaPreKickoffSec, setVsaPreKickoffSec] = useState<number>(mode === 'vs_attack' ? 3 : 0);
   const [vsaWaitingForOpponent, setVsaWaitingForOpponent] = useState(false);
   const [vsaOppGoalFlash, setVsaOppGoalFlash] = useState<string | null>(null);
@@ -294,8 +326,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
   // Refs for mutable loop access without tearing down Three.js
   const activePlayerIdRef = useRef(isOnlineGuest ? 'o_9' : 'u_9');
-  const matchTimeRef = useRef(mode === 'vs_attack' ? 90 : 0);
-  const scoreRef = useRef({ user: 0, opp: 0 });
+  const matchTimeRef = useRef(
+    mode === 'vs_attack' ? 90 : initialScenarioMeta ? initialScenarioMeta.startMinute : 0
+  );
+  const scoreRef = useRef({
+    user: initialScenarioMeta ? initialScenarioMeta.initialUserScore : 0,
+    opp: initialScenarioMeta ? initialScenarioMeta.initialOppScore : 0,
+  });
   const pausedRef = useRef(false);
   const manualPauseRef = useRef(false);
   const disconnectPausedRef = useRef(false);
@@ -305,6 +342,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   const endedRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const christmasRef = useRef(christmasChallenge);
+  christmasRef.current = christmasChallenge;
   const onlineRef = useRef(onlineConfig);
   onlineRef.current = onlineConfig;
   const onlineVsaRef = useRef(onlineVsaConfig);
@@ -516,6 +555,23 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       spotZ: 0,
       timer: 0,
       taker: null as SimPlayer | null,
+    },
+    xmas: {
+      skillAttempt: 1,
+      skillMaxAttempts: christmasChallenge?.totalAttempts ?? 5,
+      skillTargetGoals: christmasChallenge?.targetGoals ?? 3,
+      skillResetTimer: 0,
+      skillPassDone: false,
+      skillPassFailNotice: false,
+      skillShotFired: false,
+      skillWaveTimer: 0,
+      skillWallIds: [] as string[],
+      skillActiveUserIds: [] as string[],
+      skillActiveOppIds: [] as string[],
+      fkSpotX: 28,
+      fkSpotZ: 0,
+      isExtraTime: false,
+      etHalf: 1 as 1 | 2,
     },
   });
 
@@ -871,7 +927,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     const aiOpponentFormation =
       ALL_FORMATIONS[Math.floor(Math.random() * ALL_FORMATIONS.length)]?.id || '4-3-3';
-    const defaultOppSpecs: MatchPlayerSpec[] = buildAiOpponentLineup(aiOpponentFormation);
+    const defaultOppSpecs: MatchPlayerSpec[] =
+      christmasRef.current?.kind === 'match'
+        ? buildWinterAllStarsLineup()
+        : buildAiOpponentLineup(aiOpponentFormation);
 
     const userSpecs: MatchPlayerSpec[] =
       isOnlineGuest && onlineConfig?.opponentLineup?.length === 11
@@ -885,6 +944,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           ? mirrorSpecs(onlineConfig.opponentLineup)
           : defaultOppSpecs;
 
+    const isWinterBadgeActive =
+      equippedBadgeId === 'winter_badge' && Date.now() < BADGE_STORE_EXPIRES_AT;
+    const userTeamOvrBoost = !isOnlineGuest && isWinterBadgeActive ? 2 : 0;
+    const userTeamPaceBoost = !isOnlineGuest && isWinterBadgeActive ? 4 : 0;
+    const userTeamDribbleBoost = !isOnlineGuest && isWinterBadgeActive ? 3 : 0;
+    const oppTeamOvrBoost = isOnlineGuest && isWinterBadgeActive ? 2 : 0;
+    const oppTeamPaceBoost = isOnlineGuest && isWinterBadgeActive ? 4 : 0;
+    const oppTeamDribbleBoost = isOnlineGuest && isWinterBadgeActive ? 3 : 0;
+
     const sim = simRef.current;
     sim.userTeam = userSpecs.map((sp, i) => {
       const rig = createPlayerRig(sp.name, sp.ovr, true, sp.role === 'GK');
@@ -895,8 +963,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         role: sp.role,
         positionLabel: sp.slotLabel,
         name: sp.name,
-        ovr: sp.ovr,
-        pace: sp.pace,
+        ovr: sp.ovr + userTeamOvrBoost,
+        pace: sp.pace + userTeamPaceBoost,
+        dribbling: 90 + userTeamDribbleBoost,
         shooting: sp.shooting,
         passing: sp.passing,
         stamina: 100,
@@ -950,8 +1019,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         role: sp.role,
         positionLabel: sp.slotLabel,
         name: sp.name,
-        ovr: sp.ovr,
-        pace: sp.pace,
+        ovr: sp.ovr + oppTeamOvrBoost,
+        pace: sp.pace + oppTeamPaceBoost,
+        dribbling: 90 + oppTeamDribbleBoost,
         shooting: sp.shooting,
         passing: sp.passing,
         stamina: 100,
@@ -1466,8 +1536,228 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       setChanceBanner(bannerText);
     };
 
+    const setupChristmasSkillAttempt = (attemptNum: number) => {
+      const challenge = christmasRef.current;
+      if (!challenge || challenge.kind !== 'skill') return;
+      const skillId = challenge.skillGameId ?? 'shoot_1v1';
+      sim.matchPhase = 'PLAYING';
+      sim.xmas.skillResetTimer = 0;
+      sim.xmas.skillPassDone = false;
+      sim.xmas.skillPassFailNotice = false;
+      sim.xmas.skillShotFired = false;
+      sim.xmas.skillWaveTimer = 0;
+      sim.xmas.skillWallIds = [];
+      sim.xmas.skillActiveUserIds = [];
+      sim.xmas.skillActiveOppIds = [];
+      sim.powerShotWindup.active = false;
+      sim.powerTrailTimer = 0;
+      sim.crossTargetId = null;
+      sim.passTargetLockTimer = 0;
+      sim.lockedReceiverId = null;
+      sim.setPiece.active = false;
+
+      // Park all players neatly at far touchline initially so skill drills are crystal clear
+      sim.userTeam.forEach((p, idx) => {
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
+        p.pickupCooldown = 0;
+        p.tackleTimer = 0;
+        p.rouletteTimer = 0;
+        p.skillMoveType = 'none';
+        p.skillMoveTimer = 0;
+        p.ankleBrokenTimer = 0;
+        p.x = -46;
+        p.z = -31 + idx * 0.4;
+        p.facing = Math.PI / 2;
+        p.rig.group.position.set(p.x, 0, p.z);
+      });
+      sim.oppTeam.forEach((p, idx) => {
+        p.vx = 0;
+        p.vz = 0;
+        p.diveTimer = 0;
+        p.gkHoldTimer = 0;
+        p.gkReactTimer = 0;
+        p.gkPendingDive = false;
+        p.gkTrackedShotId = 0;
+        p.pickupCooldown = 0;
+        p.tackleTimer = 0;
+        p.rouletteTimer = 0;
+        p.skillMoveType = 'none';
+        p.skillMoveTimer = 0;
+        p.ankleBrokenTimer = 0;
+        p.x = -46;
+        p.z = 31 - idx * 0.4;
+        p.facing = -Math.PI / 2;
+        p.rig.group.position.set(p.x, 0, p.z);
+      });
+
+      const primaryFwd =
+        sim.userTeam.find((p) => p.positionLabel === 'ST' || p.positionLabel === 'CF') ||
+        sim.userTeam.find((p) => p.role === 'FWD') ||
+        sim.userTeam[9] ||
+        sim.userTeam[1];
+      const secondFwd =
+        sim.userTeam.find((p) => p !== primaryFwd && p.role === 'FWD') ||
+        sim.userTeam.find((p) => p !== primaryFwd && p.role !== 'GK') ||
+        sim.userTeam[8] ||
+        sim.userTeam[2];
+      const oppGk = sim.oppTeam.find((p) => p.role === 'GK') || sim.oppTeam[0];
+
+      if (oppGk) {
+        oppGk.x = 50.2;
+        oppGk.z = 0;
+        oppGk.facing = -Math.PI / 2;
+        oppGk.rig.group.position.set(oppGk.x, 0, oppGk.z);
+        sim.xmas.skillActiveOppIds.push(oppGk.id);
+      }
+
+      if (skillId === 'shoot_1v1') {
+        const startZ = (Math.random() - 0.5) * 10;
+        primaryFwd.x = 28.8; // 22m from goal line (50.8)
+        primaryFwd.z = startZ;
+        primaryFwd.facing = Math.PI / 2;
+        primaryFwd.rig.group.position.set(primaryFwd.x, 0, primaryFwd.z);
+        sim.xmas.skillActiveUserIds = [primaryFwd.id];
+        syncActivePlayer(primaryFwd);
+        sim.ball.owner = primaryFwd;
+        sim.ball.x = primaryFwd.x + 1.05;
+        sim.ball.y = 0.45;
+        sim.ball.z = primaryFwd.z;
+        sim.ball.vx = 0;
+        sim.ball.vy = 0;
+        sim.ball.vz = 0;
+        sim.ball.curveZ = 0;
+        sim.ball.lastTouchIsUser = true;
+        sim.ball.lastTouchName = primaryFwd.name;
+        setHasPossession(true);
+        setPhasePrompt({
+          title: `1V1 VS KEEPER · ATTEMPT ${attemptNum}/${sim.xmas.skillMaxAttempts}`,
+          subtitle: `Beat the keeper and score (${scoreRef.current.user}/${sim.xmas.skillTargetGoals} goals needed)`,
+        });
+      } else if (skillId === 'pass_2v1') {
+        primaryFwd.x = 21.5;
+        primaryFwd.z = -7.5;
+        primaryFwd.facing = Math.PI / 2;
+        primaryFwd.rig.group.position.set(primaryFwd.x, 0, primaryFwd.z);
+
+        secondFwd.x = 22.5;
+        secondFwd.z = 8.2;
+        secondFwd.facing = Math.PI / 2;
+        secondFwd.rig.group.position.set(secondFwd.x, 0, secondFwd.z);
+
+        const oppDef =
+          sim.oppTeam.find((p) => p.role === 'DEF' && p.positionLabel === 'CB') ||
+          sim.oppTeam.find((p) => p.role === 'DEF') ||
+          sim.oppTeam[2];
+        if (oppDef) {
+          oppDef.x = 34.5;
+          oppDef.z = 0.5;
+          oppDef.facing = -Math.PI / 2;
+          oppDef.rig.group.position.set(oppDef.x, 0, oppDef.z);
+          sim.xmas.skillActiveOppIds.push(oppDef.id);
+        }
+
+        sim.xmas.skillActiveUserIds = [primaryFwd.id, secondFwd.id];
+        syncActivePlayer(primaryFwd);
+        sim.ball.owner = primaryFwd;
+        sim.ball.x = primaryFwd.x + 1.05;
+        sim.ball.y = 0.45;
+        sim.ball.z = primaryFwd.z;
+        sim.ball.vx = 0;
+        sim.ball.vy = 0;
+        sim.ball.vz = 0;
+        sim.ball.curveZ = 0;
+        sim.ball.lastTouchIsUser = true;
+        sim.ball.lastTouchName = primaryFwd.name;
+        setHasPossession(true);
+        setPhasePrompt({
+          title: `2V1 PASSING · WAVE ${attemptNum}/${sim.xmas.skillMaxAttempts}`,
+          subtitle: `Complete at least 1 pass before scoring (${scoreRef.current.user}/${sim.xmas.skillTargetGoals} needed)`,
+        });
+      } else {
+        // 'free_kick': dead ball 19m–24m from goal over a 3-man wall
+        const distFromGoal = 19 + Math.random() * 5;
+        const spotX = 50.8 - distFromGoal;
+        const spotZ = (Math.random() - 0.5) * 14;
+        sim.xmas.fkSpotX = spotX;
+        sim.xmas.fkSpotZ = spotZ;
+
+        const toGoalX = 50.8 - spotX;
+        const toGoalZ = -spotZ;
+        const toGoalDist = Math.max(1, Math.hypot(toGoalX, toGoalZ));
+        const ux = toGoalX / toGoalDist;
+        const uz = toGoalZ / toGoalDist;
+        const latX = -uz;
+        const latZ = ux;
+
+        primaryFwd.x = spotX - ux * 1.1;
+        primaryFwd.z = spotZ - uz * 1.1;
+        primaryFwd.facing = Math.atan2(ux, uz);
+        primaryFwd.rig.group.position.set(primaryFwd.x, 0, primaryFwd.z);
+        sim.xmas.skillActiveUserIds = [primaryFwd.id];
+
+        // 3-man defensive wall 9.15m in front of ball
+        const wallDefs = sim.oppTeam.filter((p) => p.role !== 'GK').slice(0, 3);
+        const offsets = [-1.05, 0, 1.05];
+        wallDefs.forEach((wd, wIdx) => {
+          wd.x = spotX + ux * 9.15 + latX * offsets[wIdx];
+          wd.z = spotZ + uz * 9.15 + latZ * offsets[wIdx];
+          wd.facing = Math.atan2(-ux, -uz);
+          wd.rig.group.position.set(wd.x, 0, wd.z);
+          sim.xmas.skillWallIds.push(wd.id);
+          sim.xmas.skillActiveOppIds.push(wd.id);
+        });
+
+        if (oppGk) {
+          oppGk.z = THREE.MathUtils.clamp(-Math.sign(spotZ || 1) * 1.35, -2.2, 2.2);
+          oppGk.rig.group.position.set(oppGk.x, 0, oppGk.z);
+        }
+
+        syncActivePlayer(primaryFwd);
+        sim.ball.owner = primaryFwd;
+        sim.ball.x = spotX;
+        sim.ball.y = 0.45;
+        sim.ball.z = spotZ;
+        sim.ball.vx = 0;
+        sim.ball.vy = 0;
+        sim.ball.vz = 0;
+        sim.ball.curveZ = 0;
+        sim.ball.lastTouchIsUser = true;
+        sim.ball.lastTouchName = primaryFwd.name;
+        setHasPossession(true);
+        setPhasePrompt({
+          title: `FREE KICK · KICK ${attemptNum}/${sim.xmas.skillMaxAttempts}`,
+          subtitle: `Aim with Joystick/WASD & Shoot/Finesse over the 3-man wall (${scoreRef.current.user}/${sim.xmas.skillTargetGoals} needed)`,
+        });
+      }
+      ballMesh.position.set(sim.ball.x, Math.max(0, sim.ball.y - 0.45), sim.ball.z);
+    };
+
+    const queueChristmasSkillAdvance = (bannerText: string, delaySec = 0.95) => {
+      if (sim.xmas.skillResetTimer > 0) return;
+      sim.xmas.skillResetTimer = delaySec;
+      setChanceBanner(bannerText);
+    };
+
+    const finishChristmasSkillDrill = () => {
+      endedRef.current = true;
+      const finalU = scoreRef.current.user;
+      const won = finalU >= sim.xmas.skillTargetGoals;
+      const finalO = Math.max(0, sim.xmas.skillMaxAttempts - finalU);
+      setMatchResult({ userScore: finalU, oppScore: finalO, won });
+      setMatchState('ended');
+      callbacksRef.current.onFinishMatch(finalU, finalO, won);
+    };
+
     const initialOnlineState = onlineConfig?.initialState;
-    if (modeRef.current === 'vs_attack') {
+    if (christmasRef.current?.kind === 'skill') {
+      setupChristmasSkillAttempt(1);
+    } else if (modeRef.current === 'vs_attack') {
       setupVSAChance();
     } else if (initialOnlineState) {
       // Hydrate live scoreboard, clock, halftime state, ball, and all 22 players when rejoining mid-match
@@ -1575,6 +1865,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         setHasPossession(guestAttackingInit);
       }
     } else {
+      if (initialScenarioMeta && initialScenarioMeta.startMinute >= 45) {
+        sim.halftimeTriggered = true;
+      }
       setupKickoff(true, false);
     }
 
@@ -1782,7 +2075,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       hudSyncRef.current.stoppage = null;
       setStoppageHud(null);
 
-      if (half === 1) {
+      if (half === 1 && !sim.xmas.isExtraTime) {
         sim.halftimeTriggered = true;
         sim.halfStoppageEvents = 0;
         matchTimeRef.current = 45;
@@ -1853,11 +2146,55 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         setSelectedBenchIdx(null);
         setMatchState('halftime');
       } else {
-        matchTimeRef.current = 90;
-        setMatchTime(90);
-        endedRef.current = true;
         const finalU = scoreRef.current.user;
         const finalO = scoreRef.current.opp;
+
+        // Christmas Match Extra Time (90->105->120) & Penalty Shootout tie-breakers
+        if (christmasRef.current?.kind === 'match' && finalU === finalO) {
+          if (!sim.xmas.isExtraTime) {
+            sim.xmas.isExtraTime = true;
+            sim.xmas.etHalf = 1;
+            setExtraTimeHud(true);
+            matchTimeRef.current = 90;
+            setMatchTime(90);
+            sim.userTeam.forEach((p) => { p.stamina = Math.min(100, p.stamina + 15); });
+            sim.oppTeam.forEach((p) => { p.stamina = Math.min(100, p.stamina + 15); });
+            setChanceBanner("EXTRA TIME · 90'");
+            window.setTimeout(() => setChanceBanner(null), 1600);
+            setupKickoff(true, false);
+            return;
+          }
+          if (sim.xmas.etHalf === 1) {
+            sim.xmas.etHalf = 2;
+            matchTimeRef.current = 105;
+            setMatchTime(105);
+            setChanceBanner("EXTRA TIME 2ND HALF · 105'");
+            window.setTimeout(() => setChanceBanner(null), 1600);
+            setupKickoff(false, true);
+            return;
+          }
+          // Still tied after 120' -> Launch Interactive Penalty Shootout!
+          matchTimeRef.current = 120;
+          setMatchTime(120);
+          pausedRef.current = true;
+          setPenaltySubText(null);
+          setPenaltyHud({
+            active: true,
+            round: 1,
+            turn: 'user_kick',
+            userHistory: [],
+            oppHistory: [],
+            userScore: 0,
+            oppScore: 0,
+            statusText: '120\' Draw! Aim your first penalty kick.',
+          });
+          return;
+        }
+
+        const endMinute = sim.xmas.isExtraTime ? 120 : 90;
+        matchTimeRef.current = endMinute;
+        setMatchTime(endMinute);
+        endedRef.current = true;
         const won = finalU > finalO;
         setMatchResult({ userScore: finalU, oppScore: finalO, won });
         setMatchState('ended');
@@ -1869,9 +2206,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       }
     };
 
-    // Match Clock Interval (freezes during KICKOFF_WAIT / GOAL_KICK_WAIT / HALFTIME / VSA Pre-Kickoff)
+    // Match Clock Interval (freezes during KICKOFF_WAIT / GOAL_KICK_WAIT / HALFTIME / VSA Pre-Kickoff / Christmas Skill Drills)
     const clockInterval = window.setInterval(() => {
       if (isOnlineGuest || pausedRef.current || endedRef.current) return;
+      if (christmasRef.current?.kind === 'skill') return;
       if (modeRef.current === 'vs_attack') {
         if (vsaPreKickoffActiveRef.current || vsaLocalFinishedRef.current) return;
         const nextTime = matchTimeRef.current - 1;
@@ -1944,6 +2282,23 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         }
 
         const nextTime = matchTimeRef.current + 1;
+        if (sim.xmas.isExtraTime) {
+          if (sim.xmas.etHalf === 1 && nextTime >= 105) {
+            matchTimeRef.current = 105;
+            setMatchTime(105);
+            finishHalfOrMatch(2);
+            return;
+          }
+          if (sim.xmas.etHalf === 2 && nextTime >= 120) {
+            matchTimeRef.current = 120;
+            setMatchTime(120);
+            finishHalfOrMatch(2);
+            return;
+          }
+          matchTimeRef.current = nextTime;
+          setMatchTime(nextTime);
+          return;
+        }
         if (nextTime === 45 && !sim.halftimeTriggered) {
           matchTimeRef.current = 45;
           setMatchTime(45);
@@ -2011,7 +2366,26 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     let disposed = false;
 
     const triggerGoal = (isUserGoal: boolean) => {
-      if (sim.goalResetTimer > 0 || sim.vsaResetTimer > 0) return;
+      if (sim.goalResetTimer > 0 || sim.vsaResetTimer > 0 || sim.xmas.skillResetTimer > 0) return;
+
+      if (christmasRef.current?.kind === 'skill') {
+        const isPassWave = christmasRef.current.skillGameId === 'pass_2v1';
+        if (isUserGoal && isPassWave && !sim.xmas.skillPassDone) {
+          sim.xmas.skillPassFailNotice = true;
+          queueChristmasSkillAdvance('MUST PASS FIRST!', 1.05);
+          return;
+        }
+        if (isUserGoal) {
+          scoreRef.current.user += 1;
+          setScore({ ...scoreRef.current });
+          setGoalBanner({ scorer: sim.ball.lastTouchName, isUser: true });
+          sim.xmas.skillResetTimer = 1.05;
+        } else {
+          queueChristmasSkillAdvance('ATTEMPT MISSED!', 0.9);
+        }
+        return;
+      }
+
       if (isUserGoal) {
         scoreRef.current.user += 1;
       } else {
@@ -3049,6 +3423,34 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         return;
       }
 
+      if (sim.xmas.skillResetTimer > 0) {
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
+        sim.xmas.skillResetTimer -= dt;
+        sim.ball.x += sim.ball.vx * dt * 0.35;
+        sim.ball.y = Math.max(0.45, sim.ball.y - dt * 2.2);
+        sim.ball.z += sim.ball.vz * dt * 0.35;
+        ballMesh.position.set(sim.ball.x, sim.ball.y - 0.45, sim.ball.z);
+        [...sim.userTeam, ...sim.oppTeam].forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, p.id === activePlayerIdRef.current, false);
+        });
+        if (sim.xmas.skillResetTimer <= 0) {
+          sim.xmas.skillResetTimer = 0;
+          setGoalBanner(null);
+          setChanceBanner(null);
+          if (sim.xmas.skillAttempt >= sim.xmas.skillMaxAttempts) {
+            finishChristmasSkillDrill();
+          } else {
+            sim.xmas.skillAttempt += 1;
+            setSkillAttemptHud(sim.xmas.skillAttempt);
+            setupChristmasSkillAttempt(sim.xmas.skillAttempt);
+          }
+        }
+        return;
+      }
+
       if (sim.vsaResetTimer > 0) {
         pressRing.update(false, 0, 0, simElapsed);
         runArrowA.update(false, 0, 0, 0, simElapsed);
@@ -3408,12 +3810,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       // While a pass is in flight and locked to the receiver, never auto-switch away
       const isPassLocked = sim.passTargetLockTimer > 0;
+      const activeSkillId = christmasRef.current?.kind === 'skill' ? christmasRef.current.skillGameId : undefined;
 
       // Instant Defensive & Loose-Ball Switching: every 0.1s, 1.0-unit hysteresis,
       // pick closest outfield player to where the ball will be in 0.25s
       const oppHasBall = Boolean(sim.ball.owner && !sim.ball.owner.isUser);
       const isLooseBall = sim.ball.owner === null && !isPassLocked;
-      if (!isPassLocked && (oppHasBall || isLooseBall)) {
+      if (!activeSkillId && !isPassLocked && (oppHasBall || isLooseBall)) {
         sim.autoSwitchCheckTimer -= dt;
         if (curIsGK || (sim.autoSwitchCheckTimer <= 0 && sim.autoSwitchCooldown <= 0)) {
           sim.autoSwitchCheckTimer = 0.1;
@@ -3446,8 +3849,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         const screenInput = getScreenDirectionalInput();
         const ovrScale = 0.9 + (controlled.ovr - 115) * 0.02; // Higher OVR = faster sprint
         const paceScale = 0.92 + ((controlled.pace ?? 90) - 90) * 0.006;
+        const dribbleScale = sim.ball.owner === controlled ? 1 + Math.max(0, (controlled.dribbling ?? 90) - 90) * 0.008 : 1;
         const staminaFactor = 0.78 + 0.22 * (controlled.stamina / 100);
-        const baseSpeed = 11.2 * ovrScale * paceScale * staminaFactor;
+        const baseSpeed = 11.2 * ovrScale * paceScale * dribbleScale * staminaFactor;
         const isSprinting = sim.sprintHeld || controlled.rouletteTimer > 0;
         const accelTier = getPlayStyleTier(controlled.playStyles, 'accelerator');
         const tricksterTier = getPlayStyleTier(controlled.playStyles, 'trickster');
@@ -3584,6 +3988,13 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             controlled.facing = Math.atan2(screenInput.x, screenInput.z);
           } else {
             controlled.facing = Math.atan2(PITCH_LENGTH / 2 - 1 - controlled.x, -controlled.z);
+          }
+        } else if (activeSkillId === 'free_kick') {
+          // Dead-ball kicker pivots on the spot to aim without walking off the tee
+          controlled.vx = 0;
+          controlled.vz = 0;
+          if (screenInput.hasInput) {
+            controlled.facing = Math.atan2(screenInput.x, screenInput.z);
           }
         } else if (screenInput.hasInput) {
           const baseBlend = controlled.switchMomentumTimer > 0 ? 14 : 28;
@@ -3889,6 +4300,20 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       for (let idx = 0; idx < sim.userTeam.length; idx++) {
         const p = sim.userTeam[idx];
+        if (activeSkillId) {
+          if (idx === ctrlIdxResolved) continue;
+          if (sim.xmas.skillActiveUserIds.includes(p.id) && activeSkillId === 'pass_2v1') {
+            // Second attacker makes clean forward support run parallel to the carrier
+            const carrier = sim.userTeam[ctrlIdxResolved];
+            const runX = THREE.MathUtils.clamp((carrier ? carrier.x : 25) + 4.5, 18, 43.5);
+            const runZ = carrier && carrier.z >= 0 ? -7.5 : 7.5;
+            smoothSteerAI(p, runX, runZ, 10.6, sim.ball.x, sim.ball.z, dt);
+          } else {
+            p.vx = 0;
+            p.vz = 0;
+          }
+          continue;
+        }
         if (p.role === 'GK') {
           updateGoalkeeperAI(p, true);
           continue;
@@ -4345,6 +4770,36 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
         for (let idx = 0; idx < sim.oppTeam.length; idx++) {
           const opp = sim.oppTeam[idx];
+          if (activeSkillId) {
+            if (!sim.xmas.skillActiveOppIds.includes(opp.id)) {
+              opp.vx = 0;
+              opp.vz = 0;
+              continue;
+            }
+            if (opp.role === 'GK') {
+              updateGoalkeeperAI(opp, false);
+              continue;
+            }
+            if (activeSkillId === 'free_kick' && sim.xmas.skillWallIds.includes(opp.id)) {
+              opp.vx = 0;
+              opp.vz = 0;
+              continue;
+            }
+            if (sim.ball.owner === opp) {
+              sim.ball.owner = null;
+              sim.ball.vx = -18;
+              queueChristmasSkillAdvance('INTERCEPTED BY DEFENDER!', 0.9);
+              continue;
+            }
+            // Active 2v1 defender closes down cleanly on goal-side
+            const gX = 50.2 - sim.ball.x;
+            const gZ = -sim.ball.z;
+            const gD = Math.max(1, Math.hypot(gX, gZ));
+            const containX = sim.ball.x + (gX / gD) * 1.4;
+            const containZ = sim.ball.z + (gZ / gD) * 1.4;
+            smoothSteerAI(opp, containX, containZ, 9.6, sim.ball.x, sim.ball.z, dt);
+            continue;
+          }
           if (opp.role === 'GK') {
             updateGoalkeeperAI(opp, false);
             opp.stamina = Math.max(40, opp.stamina - 0.14 * dt);
@@ -4654,12 +5109,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               def.facing = Math.atan2(toBallX, toBallZ);
               def.rig.kickTimer = 0.22;
               def.standTackleCooldown = 0.65;
-              if (!def.isUser && modeRef.current === 'vs_attack') {
+              if (!def.isUser && (modeRef.current === 'vs_attack' || activeSkillId)) {
                 sim.ball.owner = null;
                 sim.ball.pickupCooldown = 0.4;
                 sim.ball.vx = -20;
                 sim.ball.vz = (Math.random() - 0.5) * 10;
-                queueVSATurnReset(def.role === 'GK' ? 'SAVED BY KEEPER!' : 'TACKLED BY DEFENDER!', 0.85);
+                if (activeSkillId) {
+                  queueChristmasSkillAdvance(def.role === 'GK' ? 'SAVED BY KEEPER!' : 'TACKLED!', 0.85);
+                } else {
+                  queueVSATurnReset(def.role === 'GK' ? 'SAVED BY KEEPER!' : 'TACKLED BY DEFENDER!', 0.85);
+                }
                 break;
               }
               sim.ball.owner = def;
@@ -4810,11 +5269,15 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   sim.ball.lastTouchIsUser = p.isUser;
                   sim.ball.lastTouchName = p.name;
 
-                  if (!p.isUser && modeRef.current === 'vs_attack') {
+                  if (!p.isUser && (modeRef.current === 'vs_attack' || activeSkillId)) {
                     sim.ball.vx = forwardOut * 10.5;
                     sim.ball.vz = (sim.ball.z >= 0 ? 1 : -1) * (6.5 + Math.random() * 4.5);
                     sim.ball.vy = 2.6;
-                    queueVSATurnReset('GK PARRY!', 0.85);
+                    if (activeSkillId) {
+                      queueChristmasSkillAdvance('GK PARRY!', 0.85);
+                    } else {
+                      queueVSATurnReset('GK PARRY!', 0.85);
+                    }
                   } else {
                     const deflectWideForCorner =
                       (p.diveTimer > 0 || Math.abs(sim.ball.z) > 1.8) &&
@@ -4842,17 +5305,21 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   break;
                 }
 
-                // Catch the shot -> hold 1 second then distribute (or reset VSA)
+                // Catch the shot -> hold 1 second then distribute (or reset VSA / Skill Game)
                 sim.ball.shotModifier = 'normal';
                 sim.ball.shotIsVolley = false;
                 sim.ball.shotHasFinesseExpert = false;
                 sim.ball.shotHasPowerShot = false;
-                if (!p.isUser && modeRef.current === 'vs_attack') {
+                if (!p.isUser && (modeRef.current === 'vs_attack' || activeSkillId)) {
                   sim.ball.owner = null;
                   sim.ball.vx = -12;
                   sim.ball.vy = 1.5;
                   sim.ball.pickupCooldown = 0.35;
-                  queueVSATurnReset('SAVED BY KEEPER!', 0.85);
+                  if (activeSkillId) {
+                    queueChristmasSkillAdvance('SAVED BY KEEPER!', 0.85);
+                  } else {
+                    queueVSATurnReset('SAVED BY KEEPER!', 0.85);
+                  }
                   break;
                 }
                 sim.ball.owner = p;
@@ -4867,12 +5334,19 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                 break;
               }
 
-              if (!p.isUser && modeRef.current === 'vs_attack') {
+              if (!p.isUser && (modeRef.current === 'vs_attack' || activeSkillId)) {
                 sim.ball.owner = null;
                 sim.ball.pickupCooldown = 0.35;
                 sim.ball.vx = -22;
                 sim.ball.vz = (Math.random() - 0.5) * 12;
-                queueVSATurnReset('CLEARED BY DEFENDER!', 0.85);
+                if (activeSkillId) {
+                  queueChristmasSkillAdvance(
+                    activeSkillId === 'free_kick' ? 'BLOCKED BY WALL!' : 'CLEARED BY DEFENDER!',
+                    0.85
+                  );
+                } else {
+                  queueVSATurnReset('CLEARED BY DEFENDER!', 0.85);
+                }
                 break;
               }
 
@@ -4917,6 +5391,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       if (sim.ball.x >= halfLen) {
         if (Math.abs(sim.ball.z) <= GOAL_HALF_WIDTH && sim.ball.y <= GOAL_HEIGHT) {
           triggerGoal(true);
+        } else if (activeSkillId) {
+          queueChristmasSkillAdvance('OFF TARGET!', 0.85);
         } else if (modeRef.current === 'vs_attack') {
           queueVSATurnReset('OFF TARGET!', 0.75);
         } else if (
@@ -4943,6 +5419,8 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       if (sim.ball.x <= -halfLen) {
         if (Math.abs(sim.ball.z) <= GOAL_HALF_WIDTH && sim.ball.y <= GOAL_HEIGHT) {
           triggerGoal(false);
+        } else if (activeSkillId) {
+          queueChristmasSkillAdvance('OUT OF BOUNDS!', 0.85);
         } else if (modeRef.current === 'vs_attack') {
           queueVSATurnReset('OUT OF BOUNDS!', 0.75);
         } else if (
@@ -4967,7 +5445,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
       // Sidelines (Touchlines along Z = ±halfWid)
       if (Math.abs(sim.ball.z) >= halfWid) {
-        if (modeRef.current === 'vs_attack') {
+        if (activeSkillId) {
+          queueChristmasSkillAdvance('OUT OF BOUNDS!', 0.85);
+        } else if (modeRef.current === 'vs_attack') {
           queueVSATurnReset('OUT OF BOUNDS!', 0.75);
         } else if (
           sim.stoppage.active &&
@@ -4983,8 +5463,21 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         }
       }
 
+      // Free-kick dead-ball miss fallback if ball stops slowly in play after being kicked
+      if (
+        activeSkillId === 'free_kick' &&
+        sim.xmas.skillShotFired &&
+        sim.ball.owner === null &&
+        sim.xmas.skillResetTimer <= 0 &&
+        Math.hypot(sim.ball.vx, sim.ball.vz) < 1.2 &&
+        sim.ball.y <= 0.6
+      ) {
+        queueChristmasSkillAdvance('KICK MISSED!', 0.8);
+      }
+
       // Stoppage Time Advantage resolution check in real time (whistle on save or clearance past midfield)
       if (
+        !activeSkillId &&
         modeRef.current !== 'vs_attack' &&
         sim.stoppage.active &&
         sim.stoppage.extraElapsed >= sim.stoppage.addedMinutes &&
@@ -5765,6 +6258,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     const aim = getAimVector(passer);
 
     if (isCross) {
+      if (christmasRef.current?.kind === 'skill' && christmasRef.current.skillGameId === 'pass_2v1') {
+        sim.xmas.skillPassDone = true;
+      }
       executeLoftedCross(passer, charge, { x: aim.x, z: aim.z });
       return;
     }
@@ -5857,6 +6353,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     // Immediately transfer active control to target receiver if one was locked inside the cone
     if (tgt && tgt.role !== 'GK') {
+      if (christmasRef.current?.kind === 'skill' && christmasRef.current.skillGameId === 'pass_2v1') {
+        sim.xmas.skillPassDone = true;
+        setChanceBanner('PASS COMPLETED! SHOOT!');
+        window.setTimeout(() => setChanceBanner(null), 900);
+      }
       tgt.switchMomentumTimer = 0.25;
       syncActivePlayer(tgt);
       sim.passTargetLockTimer = 1.8;
@@ -6127,6 +6628,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     shooter.facing = Math.atan2(dx, dz);
     shooter.rig.kickTimer = 0.3;
     setHasPossession(false);
+    if (christmasRef.current?.kind === 'skill') {
+      sim.xmas.skillShotFired = true;
+    }
   };
 
   const startPowerShotWindup = (charge: number): boolean => {
@@ -6594,7 +7098,84 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       ? onlineConfig.role === 'guest'
         ? `${onlineConfig.localUsername} (YOU)`
         : onlineConfig.opponentUsername
-      : 'RIVALS AI';
+      : isChristmasMatch
+        ? 'WINTER ALL-STARS'
+        : isChristmasSkill
+          ? 'SKILL TARGET'
+          : 'RIVALS AI';
+
+  const handlePenaltyChoice = (corner: 'left' | 'center' | 'right') => {
+    if (!penaltyHud || !penaltyHud.active) return;
+    const sim = simRef.current;
+    const dirs: Array<'left' | 'center' | 'right'> = ['left', 'center', 'right'];
+    const aiPick = dirs[Math.floor(Math.random() * dirs.length)];
+
+    const finishShootoutCheck = (
+      uHist: ('goal' | 'miss')[],
+      oHist: ('goal' | 'miss')[],
+      uScore: number,
+      oScore: number
+    ): boolean => {
+      const roundsDone = Math.min(uHist.length, oHist.length);
+      if (uHist.length === oHist.length && roundsDone >= 5 && uScore !== oScore) {
+        endedRef.current = true;
+        const won = uScore > oScore;
+        setPenaltyHud(null);
+        setPenaltySubText(`Penalties (${uScore} - ${oScore})`);
+        setMatchResult({ userScore: scoreRef.current.user, oppScore: scoreRef.current.opp, won });
+        setMatchState('ended');
+        callbacksRef.current.onFinishMatch(scoreRef.current.user, scoreRef.current.opp, won);
+        return true;
+      }
+      if (roundsDone < 5) {
+        const uRem = 5 - uHist.length;
+        const oRem = 5 - oHist.length;
+        if (uScore > oScore + oRem || oScore > uScore + uRem) {
+          endedRef.current = true;
+          const won = uScore > oScore;
+          setPenaltyHud(null);
+          setPenaltySubText(`Penalties (${uScore} - ${oScore})`);
+          setMatchResult({ userScore: scoreRef.current.user, oppScore: scoreRef.current.opp, won });
+          setMatchState('ended');
+          callbacksRef.current.onFinishMatch(scoreRef.current.user, scoreRef.current.opp, won);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (penaltyHud.turn === 'user_kick') {
+      const scored = corner !== aiPick ? Math.random() < 0.88 : Math.random() < 0.35;
+      const nextUHist = [...penaltyHud.userHistory, scored ? 'goal' : 'miss'] as ('goal' | 'miss')[];
+      const nextUScore = penaltyHud.userScore + (scored ? 1 : 0);
+      if (finishShootoutCheck(nextUHist, penaltyHud.oppHistory, nextUScore, penaltyHud.oppScore)) return;
+      setPenaltyHud({
+        ...penaltyHud,
+        turn: 'user_save',
+        userHistory: nextUHist,
+        userScore: nextUScore,
+        statusText: scored
+          ? `GOAL! (${corner.toUpperCase()}) Now pick which corner to DIVE!`
+          : `SAVED! (${aiPick.toUpperCase()}) Now pick which corner to DIVE!`,
+      });
+    } else {
+      const oppScored = aiPick !== corner ? Math.random() < 0.82 : Math.random() < 0.25;
+      const nextOHist = [...penaltyHud.oppHistory, oppScored ? 'goal' : 'miss'] as ('goal' | 'miss')[];
+      const nextOScore = penaltyHud.oppScore + (oppScored ? 1 : 0);
+      if (finishShootoutCheck(penaltyHud.userHistory, nextOHist, penaltyHud.userScore, nextOScore)) return;
+      setPenaltyHud({
+        ...penaltyHud,
+        round: nextOHist.length + 1,
+        turn: 'user_kick',
+        oppHistory: nextOHist,
+        oppScore: nextOScore,
+        statusText: oppScored
+          ? `AI Scored (${aiPick.toUpperCase()}). Aim your Round ${nextOHist.length + 1} kick!`
+          : `GREAT SAVE! Aim your Round ${nextOHist.length + 1} kick!`,
+      });
+    }
+    void sim;
+  };
 
   const formatVsaClock = (totalSec: number) => {
     const s = Math.max(0, Math.floor(totalSec));
@@ -6618,9 +7199,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           <span className="text-xs font-black tracking-wider text-cyan-300 uppercase max-w-[110px] truncate">
             {homeLabel}
           </span>
+          {equippedBadgeId === 'winter_badge' && Date.now() < BADGE_STORE_EXPIRES_AT && (
+            <span
+              title="❄️ Winter Badge Active (+2 OVR, +4 PACE, +3 DRIBBLING)"
+              className="text-xs leading-none drop-shadow-[0_0_8px_rgba(34,211,238,0.9)] animate-pulse"
+            >
+              ❄️
+            </span>
+          )}
         </div>
         <div className="text-lg font-black font-mono tracking-widest text-amber-400 bg-black/70 px-3.5 py-0.5 rounded-lg border border-slate-700">
-          {score.user} - {score.opp}
+          {isChristmasSkill ? `${score.user} / ${christmasChallenge?.targetGoals ?? 3}` : `${score.user} - ${score.opp}`}
         </div>
         <div className="flex items-center gap-2">
           <span className="text-xs font-black tracking-wider text-red-400 uppercase max-w-[110px] truncate">
@@ -6629,7 +7218,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           <span className="w-2.5 h-2.5 rounded-sm bg-red-500" />
         </div>
         <div className="border-l border-slate-700 pl-3 sm:pl-4 text-xs font-mono font-black flex items-center gap-2">
-          {mode === 'vs_attack' ? (
+          {isChristmasSkill ? (
+            <span className="text-cyan-300">
+              ATT {skillAttemptHud}/{christmasChallenge?.totalAttempts ?? 5}
+            </span>
+          ) : mode === 'vs_attack' ? (
             <span className="text-emerald-400">{formatVsaClock(matchTime)} VSA</span>
           ) : stoppageHud?.active ? (
             <>
@@ -6643,7 +7236,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               </span>
             </>
           ) : (
-            <span className="text-emerald-400">{matchTime}&apos; / 90&apos;</span>
+            <span className="text-emerald-400">
+              {matchTime}&apos; / {extraTimeHud ? "120'" : "90'"}
+            </span>
           )}
         </div>
       </div>
@@ -7645,6 +8240,89 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         </div>
       )}
 
+      {/* Penalty Shootout Overlay (120' Draw Tiebreaker in Christmas Node 3) */}
+      {penaltyHud && penaltyHud.active && matchState !== 'ended' && (
+        <div className="absolute inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+          <div className="bg-[#0b1222] border border-cyan-400/60 rounded-3xl p-6 max-w-md w-full text-center shadow-2xl text-white">
+            <span className="text-[10px] font-black uppercase tracking-[0.25em] text-cyan-300">
+              🎄 Winter All-Stars Tie-Breaker · Round {penaltyHud.round}
+            </span>
+            <h2 className="text-2xl font-black uppercase tracking-wider mt-1">
+              PENALTY SHOOTOUT
+            </h2>
+
+            <div className="my-4 bg-slate-950 border border-slate-800 rounded-2xl p-3 flex items-center justify-around font-mono">
+              <div>
+                <p className="text-[10px] font-bold text-cyan-300 uppercase">MY CLUB</p>
+                <p className="text-3xl font-black text-white">{penaltyHud.userScore}</p>
+              </div>
+              <div className="text-xs font-black text-amber-400">PENS</div>
+              <div>
+                <p className="text-[10px] font-bold text-red-400 uppercase">WINTER XI</p>
+                <p className="text-3xl font-black text-white">{penaltyHud.oppScore}</p>
+              </div>
+            </div>
+
+            {/* Kick Trackers */}
+            <div className="flex flex-col gap-1.5 mb-4 text-xs">
+              <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-900/80">
+                <span className="font-bold text-cyan-300">You</span>
+                <div className="flex gap-1.5">
+                  {Array.from({ length: Math.max(5, penaltyHud.userHistory.length) }).map((_, i) => (
+                    <span
+                      key={i}
+                      className={`w-3.5 h-3.5 rounded-full border ${
+                        penaltyHud.userHistory[i] === 'goal'
+                          ? 'bg-emerald-400 border-emerald-200'
+                          : penaltyHud.userHistory[i] === 'miss'
+                            ? 'bg-red-500 border-red-300'
+                            : 'bg-slate-800 border-slate-600'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-900/80">
+                <span className="font-bold text-red-400">Winter XI</span>
+                <div className="flex gap-1.5">
+                  {Array.from({ length: Math.max(5, penaltyHud.oppHistory.length) }).map((_, i) => (
+                    <span
+                      key={i}
+                      className={`w-3.5 h-3.5 rounded-full border ${
+                        penaltyHud.oppHistory[i] === 'goal'
+                          ? 'bg-emerald-400 border-emerald-200'
+                          : penaltyHud.oppHistory[i] === 'miss'
+                            ? 'bg-red-500 border-red-300'
+                            : 'bg-slate-800 border-slate-600'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs font-bold text-amber-300 mb-4">{penaltyHud.statusText}</p>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              {(['left', 'center', 'right'] as const).map((corner) => (
+                <button
+                  key={corner}
+                  type="button"
+                  onClick={() => handlePenaltyChoice(corner)}
+                  className={`py-3 rounded-xl font-black text-xs uppercase tracking-wider border transition-all active:scale-95 ${
+                    penaltyHud.turn === 'user_kick'
+                      ? 'bg-gradient-to-b from-emerald-500 to-emerald-700 border-emerald-300 text-slate-950 hover:brightness-110'
+                      : 'bg-gradient-to-b from-cyan-500 to-blue-700 border-cyan-300 text-white hover:brightness-110'
+                  }`}
+                >
+                  {penaltyHud.turn === 'user_kick' ? `Shoot ${corner}` : `Dive ${corner}`}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Post Match Summary Modal */}
       {matchState === 'ended' && matchResult && (
         <div className="absolute inset-0 z-40 bg-black/85 flex items-center justify-center p-4">
@@ -7660,21 +8338,32 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
               {forfeitVictory
                 ? 'FORFEIT VICTORY!'
                 : matchResult.won
-                  ? 'VICTORY!'
+                  ? christmasChallenge
+                    ? 'NODE CLEARED!'
+                    : 'VICTORY!'
                   : matchResult.userScore === matchResult.oppScore
                     ? 'DRAW'
-                    : 'FULL TIME'}
+                    : christmasChallenge
+                      ? 'CHALLENGE FAILED'
+                      : 'FULL TIME'}
             </h2>
+            {penaltySubText && (
+              <p className="text-xs font-black text-cyan-300 mt-0.5 uppercase tracking-wider">
+                {penaltySubText}
+              </p>
+            )}
             {forfeitVictory && (
               <p className="text-[11px] font-bold text-emerald-300 mt-1">
                 Opponent disconnected for 15s — Full {isOnlineVsa ? 'VSA' : 'H2H'} Rewards Awarded!
               </p>
             )}
             <div className="my-3.5 text-4xl font-black font-mono tracking-widest text-white bg-slate-950 px-8 py-2.5 rounded-2xl border border-slate-800">
-              {matchResult.userScore} - {matchResult.oppScore}
+              {isChristmasSkill
+                ? `${matchResult.userScore} / ${christmasChallenge?.totalAttempts ?? 5}`
+                : `${matchResult.userScore} - ${matchResult.oppScore}`}
             </div>
 
-            {rewardSummary && (
+            {rewardSummary && !christmasChallenge && (
               <div className="w-full space-y-2.5 mb-4">
                 {/* Promotion Celebration Banner */}
                 {rewardSummary.ppEarned > 0 && (
@@ -7725,17 +8414,21 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             )}
 
             <p className="text-xs text-slate-300 mb-5">
-              {rewardSummary
-                ? `Earned +${rewardSummary.coinsEarned.toLocaleString()} Coins, +${rewardSummary.shardsEarned} Shards & +${rewardSummary.rankUpEarned} Rank-Up Pts!`
-                : matchResult.won
-                  ? 'Earned +50,000 Coins, +500 Shards & +100 Rank-Up Pts!'
-                  : 'Earned +15,000 Coins, +150 Shards & +25 Rank-Up Pts!'}
+              {christmasChallenge
+                ? matchResult.won
+                  ? `${christmasChallenge.title} completed! Node unlocked on the Christmas Event track.`
+                  : 'Complete the target score to unlock the next Christmas Event node.'
+                : rewardSummary
+                  ? `Earned +${rewardSummary.coinsEarned.toLocaleString()} Coins, +${rewardSummary.shardsEarned} Shards & +${rewardSummary.rankUpEarned} Rank-Up Pts!`
+                  : matchResult.won
+                    ? 'Earned +50,000 Coins, +500 Shards & +100 Rank-Up Pts!'
+                    : 'Earned +15,000 Coins, +150 Shards & +25 Rank-Up Pts!'}
             </p>
             <button
               onClick={onExit}
               className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-sm rounded-xl shadow-xl hover:brightness-110 transition-all uppercase tracking-wider flex items-center justify-center gap-2"
             >
-              <Zap className="w-4 h-4" /> Return to Rivals
+              <Zap className="w-4 h-4" /> {christmasChallenge ? 'Return to Christmas Event' : 'Return to Rivals'}
             </button>
           </div>
         </div>
