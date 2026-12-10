@@ -13,6 +13,7 @@ import {
   Shield,
   Crown,
   Star,
+  Maximize,
 } from 'lucide-react';
 import { BADGE_STORE_EXPIRES_AT, WINTER_BADGE_ID } from '../types';
 import { formatDivisionWithStars } from '../utils/divisionRivals';
@@ -345,6 +346,24 @@ export const TopBar: React.FC<TopBarProps> = ({
             {vouchers}
           </span>
         </div>
+
+        {/* Toggle Fullscreen Button */}
+        <button
+          type="button"
+          onClick={() => {
+            if (!document.fullscreenElement) {
+              document.documentElement.requestFullscreen().catch(() => {});
+            } else {
+              if (document.exitFullscreen) {
+                document.exitFullscreen().catch(() => {});
+              }
+            }
+          }}
+          title="Toggle Fullscreen"
+          className="flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-900/90 hover:bg-slate-800 border border-amber-500/40 text-amber-300 shadow-md shrink-0 cursor-pointer transition-all active:scale-95"
+        >
+          <Maximize className="w-3.5 h-3.5" />
+        </button>
       </div>
     </header>
   );
