@@ -98,6 +98,26 @@ export const ICONIC_MOMENTS: IconicMomentItem[] = [
     ovr: 125,
     playstyleHighlight: 'Power Shot+',
   },
+  {
+    id: 'rooney-bicycle',
+    videoId: 'k1mO4iJhcdA',
+    title: "Rooney Iconic Manchester Derby Bicycle Kick",
+    subtitle: 'vs Manchester City • 2011 Premier League',
+    playerName: 'Wayne Rooney',
+    year: '2011',
+    ovr: 125,
+    playstyleHighlight: 'Power Shot+',
+  },
+  {
+    id: 'aguero-moment',
+    videoId: 'AjhR35_Y03k',
+    title: "AGUEROOO! 93:20 Title Winner",
+    subtitle: 'vs Queens Park Rangers • 2012 Premier League Final',
+    playerName: 'Sergio Agüero',
+    year: '2012',
+    ovr: 125,
+    playstyleHighlight: 'Finesse Expert+',
+  },
 ];
 
 interface IconicMomentsModalProps {
