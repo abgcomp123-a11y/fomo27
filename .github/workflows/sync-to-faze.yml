@@ -14,41 +14,44 @@ concurrency:
 
 jobs:
   sync:
-    if: "!contains(github.event.head_commit.message, '[skip sync]')"
+    if: "${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip sync]') }}"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout fomo27
         uses: actions/checkout@v4
         with:
-          path: source
+          path: fomo27
 
-      - name: Sync changes to Fazmo27
-        env:
-          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.FOMO27_SYNC_TOKEN || secrets.GH_PAT || secrets.FAZMO_TOKEN || secrets.FAZE_TOKEN || secrets.PAT }}
-          TARGET_REPO: abgcomp123-a11y/Fazmo27
+      - name: Checkout Fazmo27
+        uses: actions/checkout@v4
+        with:
+          repository: abgcomp123-a11y/Fazmo27
+          token: ${{ secrets.SYNC_TOKEN || secrets.FOMO27_SYNC_TOKEN || secrets.GH_PAT || secrets.FAZMO_TOKEN || secrets.FAZE_TOKEN || secrets.PAT }}
+          path: fazmo27
+
+      - name: Mirror files (keep target workflows)
         run: |
-          if [ -z "$SYNC_TOKEN" ]; then
-            echo "::error::Missing SYNC_TOKEN secret. Add your Classic GitHub PAT (with 'repo' scope) as SYNC_TOKEN in this repo's Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git clone "https://x-access-token:${SYNC_TOKEN}@github.com/${TARGET_REPO}.git" target
-          cd target
-          TARGET_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-
+          echo "Source fomo27 ref: ${GITHUB_REF_NAME} (${GITHUB_SHA})"
+          echo "Target Fazmo27 branch: $(git -C fazmo27 rev-parse --abbrev-ref HEAD)"
+          echo "--- fomo27 stadiumBuilder.ts (274-282) ---"
+          sed -n '274,282p' fomo27/src/three/stadiumBuilder.ts || true
+          echo "--- fazmo27 stadiumBuilder.ts before rsync (274-282) ---"
+          sed -n '274,282p' fazmo27/src/three/stadiumBuilder.ts || true
           rsync -a --delete \
             --exclude='.git' \
             --exclude='.github/workflows' \
-            ../source/ ./
+            fomo27/ fazmo27/
 
-          if [ -z "$(git status --porcelain)" ]; then
-            echo "Fazmo27 is already up to date with fomo27."
+      - name: Commit and push to Fazmo27
+        working-directory: fazmo27
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Fazmo27 is already up to date with fomo27 (${GITHUB_REF_NAME})."
             exit 0
           fi
-
-          git add -A
+          git status --short
           git commit -m "Sync from fomo27 (${GITHUB_SHA::7}) [skip sync]"
-          git push origin "HEAD:${TARGET_BRANCH}"
+          git push
