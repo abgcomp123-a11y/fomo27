@@ -144,12 +144,12 @@ function normNameKey(name: string): string {
 export function getPlayerAltPositions(
   player: Pick<Player, 'name' | 'position' | 'altPositions'>
 ): Position[] {
-  if (player.position === 'GK') return [];
   if (Array.isArray(player.altPositions)) {
     return Array.from(
       new Set(player.altPositions.filter((pos): pos is Position => Boolean(pos) && pos !== player.position))
     );
   }
+  if (player.position === 'GK') return [];
 
   const norm = normNameKey(player.name);
   let assigned: Position[] | null = null;
@@ -213,7 +213,7 @@ export function getSlotPositionFit(
   }
 
   const altPositions = getPlayerAltPositions(player);
-  if (player.position !== 'GK' && slotNaturalPos !== 'GK' && altPositions.includes(slotNaturalPos)) {
+  if (altPositions.includes(slotNaturalPos)) {
     if (safeRank >= 3) {
       return {
         kind: 'alt_unlocked',

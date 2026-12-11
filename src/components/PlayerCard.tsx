@@ -64,6 +64,16 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
 
   const getRarityStyles = (rarity: Rarity) => {
     switch (rarity) {
+      case 'Shapeshifter':
+        return {
+          bg: 'bg-gradient-to-br from-emerald-500/35 via-[#071318] to-fuchsia-600/40',
+          border:
+            'border-emerald-400/90 shadow-[0_0_24px_rgba(16,185,129,0.45),0_0_18px_rgba(217,70,239,0.45)]',
+          badge:
+            'bg-gradient-to-r from-emerald-400 via-teal-300 to-fuchsia-500 text-slate-950 shadow-[0_0_10px_rgba(217,70,239,0.5)]',
+          text: 'text-emerald-200',
+          accent: '#10b981',
+        };
       case 'Icon':
         return {
           bg: 'bg-gradient-to-b from-amber-500/30 via-slate-900 to-amber-950/80',
@@ -124,6 +134,24 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
           : 'hover:scale-102 hover:border-opacity-100'
       }`}
     >
+      {/* Electric Neon-Emerald & Magenta Shapeshifter Morphing Aura */}
+      {player.rarity === 'Shapeshifter' && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-6 -left-6 w-24 h-24 rounded-full bg-emerald-400/30 blur-xl animate-pulse z-0"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/3 -right-6 w-24 h-24 rounded-full bg-fuchsia-500/30 blur-xl animate-pulse z-0"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-fuchsia-400/50 z-20"
+          />
+        </>
+      )}
+
       {/* Top Details: OVR, Position, Rarity */}
       <div className="w-full flex items-start justify-between relative z-20 px-1 pt-1">
         <div className="flex flex-col">
@@ -138,8 +166,14 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
             {player.position}
           </span>
         </div>
-        <div className={`px-1.5 py-0.5 rounded text-[8px] font-extrabold uppercase tracking-wider ${style.badge}`}>
-          {player.rarity}
+        <div
+          className={`px-1.5 py-0.5 rounded font-extrabold uppercase ${
+            player.rarity === 'Shapeshifter'
+              ? 'text-[7px] tracking-tight'
+              : 'text-[8px] tracking-wider'
+          } ${style.badge}`}
+        >
+          {player.rarity === 'Shapeshifter' ? 'SHAPESHIFT' : player.rarity}
         </div>
       </div>
 
@@ -161,26 +195,36 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
         </div>
 
         {/* Stats Grid */}
-        <div className="w-full grid grid-cols-3 gap-1 bg-black/50 p-1.5 rounded-lg border border-white/5 text-[9px] font-mono text-slate-300 text-center">
-          <div>
-            <span className="text-slate-500 font-bold">PAC</span> {effectivePlayer.pace}
-          </div>
-          <div>
-            <span className="text-slate-500 font-bold">SHO</span> {effectivePlayer.shooting}
-          </div>
-          <div>
-            <span className="text-slate-500 font-bold">PAS</span> {effectivePlayer.passing}
-          </div>
-          <div>
-            <span className="text-slate-500 font-bold">DRI</span> {effectivePlayer.dribbling}
-          </div>
-          <div>
-            <span className="text-slate-500 font-bold">DEF</span> {effectivePlayer.defending}
-          </div>
-          <div>
-            <span className="text-slate-500 font-bold">PHY</span> {effectivePlayer.physical}
-          </div>
-        </div>
+        {(() => {
+          const isShapeshifterGk = player.rarity === 'Shapeshifter' && player.position === 'GK';
+          return (
+            <div className="w-full grid grid-cols-3 gap-1 bg-black/50 p-1.5 rounded-lg border border-white/5 text-[9px] font-mono text-slate-300 text-center">
+              <div>
+                <span className="text-slate-500 font-bold">{isShapeshifterGk ? 'DIV' : 'PAC'}</span>{' '}
+                {effectivePlayer.pace}
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">{isShapeshifterGk ? 'KIC' : 'SHO'}</span>{' '}
+                {effectivePlayer.shooting}
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">{isShapeshifterGk ? 'POS' : 'PAS'}</span>{' '}
+                {effectivePlayer.passing}
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">{isShapeshifterGk ? 'HAN' : 'DRI'}</span>{' '}
+                {effectivePlayer.dribbling}
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">{isShapeshifterGk ? 'REF' : 'DEF'}</span>{' '}
+                {effectivePlayer.defending}
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">PHY</span> {effectivePlayer.physical}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Silver / Golden Diamond PlayStyle+ Badges */}
         {playStyles.length > 0 && (

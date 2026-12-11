@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DraftPullResult } from '../types';
 import { PlayerCard } from './PlayerCard';
-import { Sparkles, X, Flame, CheckCircle2, ArrowRightLeft } from 'lucide-react';
+import { Sparkles, X, Flame, CheckCircle2, ArrowRightLeft, Coins } from 'lucide-react';
 
 interface DraftRevealModalProps {
   results: DraftPullResult[];
@@ -13,17 +13,19 @@ interface DraftRevealModalProps {
 
 const playDraftChime = (highestPool: 'A' | 'B' | 'C') => {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
 
     const notes =
       highestPool === 'A'
-        ? [523.25, 659.25, 783.99, 1046.5] // C5 E5 G5 C6 celebratory fanfare
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5] // Electric Shapeshifter walkout fanfare
         : highestPool === 'B'
-        ? [440, 554.37, 659.25] // A4 C#5 E5
-        : [392, 493.88]; // G4 B4
+        ? [440, 554.37, 659.25]
+        : [392, 493.88];
 
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -52,7 +54,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
   onClose,
   onDraftAgain,
   onOpenExchangeWithIds,
-  canDraftAgain
+  canDraftAgain,
 }) => {
   const [phase, setPhase] = useState<'flare' | 'reveal'>('flare');
   const [revealedCount, setRevealedCount] = useState<number>(results.length === 1 ? 1 : 0);
@@ -67,13 +69,14 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
   const poolBCount = results.filter((r) => r.pool === 'B').length;
   const poolCCount = results.filter((r) => r.pool === 'C').length;
   const isTenPull = results.length > 1;
+  const totalCoinsAwarded = results.reduce((sum, item) => sum + (item.coinsAwarded ?? 10000), 0);
 
   useEffect(() => {
     setPhase('flare');
     setRevealedCount(results.length === 1 ? 1 : 0);
     playDraftChime(highestPool);
 
-    const flareDuration = highestPool === 'A' ? 900 : highestPool === 'B' ? 750 : 500;
+    const flareDuration = highestPool === 'A' ? 1050 : highestPool === 'B' ? 750 : 500;
     const timer = setTimeout(() => {
       setPhase('reveal');
     }, flareDuration);
@@ -94,14 +97,14 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
 
   const flareBackdrop =
     highestPool === 'A'
-      ? 'from-amber-500/30 via-yellow-500/10 to-black'
+      ? 'from-emerald-500/35 via-fuchsia-600/20 to-black'
       : highestPool === 'B'
       ? 'from-cyan-500/30 via-blue-600/10 to-black'
-      : 'from-emerald-500/20 via-slate-900/40 to-black';
+      : 'from-emerald-500/15 via-slate-900/40 to-black';
 
   const flareGlow =
     highestPool === 'A'
-      ? 'bg-amber-400/35'
+      ? 'bg-gradient-to-tr from-emerald-400/45 via-teal-300/25 to-fuchsia-500/45'
       : highestPool === 'B'
       ? 'bg-cyan-400/30'
       : 'bg-emerald-400/20';
@@ -127,14 +130,14 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
           <div
             className={`w-28 h-28 rounded-full border-2 flex items-center justify-center mb-5 shadow-2xl ${
               highestPool === 'A'
-                ? 'bg-amber-500/25 border-amber-300 shadow-[0_0_60px_rgba(251,191,36,0.75)]'
+                ? 'bg-gradient-to-br from-emerald-500/30 to-fuchsia-500/30 border-emerald-300 shadow-[0_0_60px_rgba(16,185,129,0.7),0_0_90px_rgba(217,70,239,0.55)]'
                 : highestPool === 'B'
                 ? 'bg-cyan-500/25 border-cyan-300 shadow-[0_0_50px_rgba(6,182,212,0.65)]'
                 : 'bg-slate-800/70 border-slate-500 shadow-[0_0_30px_rgba(148,163,184,0.3)]'
             }`}
           >
             {highestPool === 'A' ? (
-              <Sparkles className="w-12 h-12 text-amber-300 animate-spin" />
+              <Sparkles className="w-12 h-12 text-emerald-300 animate-spin" />
             ) : (
               <Flame
                 className={`w-12 h-12 ${
@@ -145,24 +148,24 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
           </div>
 
           <span
-            className={`text-xs font-black uppercase tracking-[0.25em] px-4 py-1 rounded border mb-2 ${
+            className={`text-xs font-black uppercase tracking-[0.22em] px-4 py-1 rounded border mb-2 ${
               highestPool === 'A'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                ? 'bg-gradient-to-r from-emerald-500/25 to-fuchsia-500/25 border-emerald-300 text-emerald-200'
                 : highestPool === 'B'
                 ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
                 : 'bg-slate-800/80 border-slate-600 text-slate-200'
             }`}
           >
             {highestPool === 'A'
-              ? 'POOL A WALKOUT · 122-124 OVR'
+              ? `SHAPESHIFTER WALKOUT · POOL A · ${featuredWalkout.player.ovr} OVR`
               : highestPool === 'B'
-              ? 'POOL B FEATURED · 118-121 OVR'
+              ? `POOL B STAR · 119–121 OVR`
               : 'DRAFT SIGNING · POOL C'}
           </span>
 
           <h2 className="text-3xl font-black tracking-tight text-white">
             {highestPool === 'A'
-              ? `${featuredWalkout.player.nation.toUpperCase()} · ${featuredWalkout.player.position}`
+              ? `${featuredWalkout.player.nation.toUpperCase()} · ${featuredWalkout.player.position} · ${featuredWalkout.player.shortName.toUpperCase()}`
               : highestPool === 'B'
               ? `${featuredWalkout.player.club.toUpperCase()} · ${featuredWalkout.player.ovr} OVR`
               : 'OPENING DRAFT PACK'}
@@ -175,12 +178,12 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <h2 className="text-base sm:text-lg font-black tracking-tight text-white uppercase">
-                {isTenPull ? 'Draft x10 Results' : 'Draft x1 Signing'}
+                {isTenPull ? '10x Shapeshifter Draft Summary' : '1x Shapeshifter Draft Result'}
               </h2>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums">
                 {poolACount > 0 && (
-                  <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300">
-                    Pool A: {poolACount}
+                  <span className="px-2 py-0.5 rounded bg-gradient-to-r from-emerald-500/25 to-fuchsia-500/25 border border-emerald-400/60 text-emerald-200">
+                    Pool A Shapeshifter: {poolACount}
                   </span>
                 )}
                 {poolBCount > 0 && (
@@ -193,24 +196,28 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
                     Pool C: {poolCCount}
                   </span>
                 )}
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 flex items-center gap-1">
+                  <Coins className="w-3 h-3 text-amber-300" />
+                  +{totalCoinsAwarded.toLocaleString()} Coins
+                </span>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-bold text-emerald-300 hidden sm:flex items-center gap-1 mr-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Added to Club Inventory
+                <CheckCircle2 className="w-3.5 h-3.5" /> Added to Club
               </span>
               {isTenPull && revealedCount < results.length && (
                 <button
                   onClick={() => setRevealedCount(results.length)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white whitespace-nowrap shrink-0"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Reveal All
                 </button>
               )}
               <button
                 onClick={onClose}
-                className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white"
+                className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -224,13 +231,14 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
                 <span
                   className={`px-3 py-1 rounded text-[11px] font-black uppercase tracking-wider border ${
                     results[0].pool === 'A'
-                      ? 'bg-amber-500/20 border-amber-400 text-amber-300 shadow-[0_0_20px_rgba(251,191,36,0.4)]'
+                      ? 'bg-gradient-to-r from-emerald-500/25 to-fuchsia-500/25 border-emerald-300 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.45)]'
                       : results[0].pool === 'B'
                       ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300 shadow-[0_0_20px_rgba(6,182,212,0.35)]'
                       : 'bg-slate-800 border-slate-600 text-slate-300'
                   }`}
                 >
                   Pool {results[0].pool}
+                  {results[0].pool === 'A' ? ' · SHAPESHIFTER' : ''}
                   {results[0].isPity ? ' · PITY GUARANTEE' : ''}
                 </span>
               </div>
@@ -239,8 +247,8 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
                 <PlayerCard player={results[0].player} size="lg" />
               </div>
 
-              <p className="text-xs text-slate-300 mt-3">
-                {results[0].player.name} ({results[0].player.club} · {results[0].player.nation}) is ready to equip in My Club.
+              <p className="text-xs text-slate-300 mt-3 text-center">
+                {results[0].player.name} ({results[0].player.position} · {results[0].player.ovr} OVR) &amp; +10,000 Coins added to your club!
               </p>
             </div>
           ) : (
@@ -249,7 +257,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
                 const isRevealed = idx < revealedCount;
                 const poolRing =
                   item.pool === 'A'
-                    ? 'ring-2 ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.45)]'
+                    ? 'ring-2 ring-emerald-400 shadow-[0_0_26px_rgba(16,185,129,0.5),0_0_32px_rgba(217,70,239,0.35)]'
                     : item.pool === 'B'
                     ? 'ring-2 ring-cyan-400 shadow-[0_0_18px_rgba(6,182,212,0.35)]'
                     : '';
@@ -270,7 +278,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
                           <span
                             className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${
                               item.pool === 'A'
-                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                ? 'bg-gradient-to-r from-emerald-400 to-fuchsia-400 text-slate-950 border-emerald-200'
                                 : item.pool === 'B'
                                 ? 'bg-cyan-500 text-slate-950 border-cyan-300'
                                 : 'bg-slate-800 text-slate-300 border-slate-600'
@@ -300,7 +308,7 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/10">
             <button
               onClick={() => onOpenExchangeWithIds(exchangeableIds)}
-              className="px-3 sm:px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0"
+              className="px-3 sm:px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-amber-400" />
               Exchange Pulled Cards
@@ -310,14 +318,14 @@ export const DraftRevealModal: React.FC<DraftRevealModalProps> = ({
               {canDraftAgain && (
                 <button
                   onClick={() => onDraftAgain(isTenPull ? 10 : 1)}
-                  className="px-4 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-xs font-black text-cyan-200 uppercase tracking-wider whitespace-nowrap shrink-0"
+                  className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-xs font-black text-emerald-200 uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Draft x{isTenPull ? 10 : 1} Again
+                  {isTenPull ? '10x Draft Again' : '1x Draft Again'}
                 </button>
               )}
               <button
                 onClick={onClose}
-                className="px-6 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-xs uppercase tracking-wider hover:brightness-110 whitespace-nowrap shrink-0"
+                className="px-6 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-fuchsia-400 text-slate-950 font-black text-xs uppercase tracking-wider hover:brightness-110 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Continue
               </button>

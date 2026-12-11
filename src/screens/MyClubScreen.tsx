@@ -308,6 +308,8 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
 
   const getRarityBorder = (rarity: Player['rarity']) => {
     switch (rarity) {
+      case 'Shapeshifter':
+        return 'border-emerald-400 bg-gradient-to-b from-emerald-500/35 via-slate-900 to-fuchsia-950/90 shadow-[0_0_16px_rgba(217,70,239,0.38)]';
       case 'Icon':
         return 'border-amber-400 bg-gradient-to-b from-amber-500/35 via-slate-900 to-amber-950/90';
       case 'TOTY':
@@ -982,12 +984,14 @@ export const MyClubScreen: React.FC<MyClubScreenProps> = ({
         const canAfford = nextCost !== null && rankUpPoints >= nextCost;
         const assignedLoc = slotLocationByInstance.get(modalEntry.instanceId);
 
+        const isShapeshifterGk =
+          modalEntry.player.rarity === 'Shapeshifter' && modalEntry.player.position === 'GK';
         const statRows = [
-          { label: 'PAC', val: modalEntry.rankedPlayer.pace },
-          { label: 'SHO', val: modalEntry.rankedPlayer.shooting },
-          { label: 'PAS', val: modalEntry.rankedPlayer.passing },
-          { label: 'DRI', val: modalEntry.rankedPlayer.dribbling },
-          { label: 'DEF', val: modalEntry.rankedPlayer.defending },
+          { label: isShapeshifterGk ? 'DIV' : 'PAC', val: modalEntry.rankedPlayer.pace },
+          { label: isShapeshifterGk ? 'KIC' : 'SHO', val: modalEntry.rankedPlayer.shooting },
+          { label: isShapeshifterGk ? 'POS' : 'PAS', val: modalEntry.rankedPlayer.passing },
+          { label: isShapeshifterGk ? 'HAN' : 'DRI', val: modalEntry.rankedPlayer.dribbling },
+          { label: isShapeshifterGk ? 'REF' : 'DEF', val: modalEntry.rankedPlayer.defending },
           { label: 'PHY', val: modalEntry.rankedPlayer.physical },
         ];
 

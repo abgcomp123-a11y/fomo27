@@ -15,7 +15,7 @@ export type Position =
   | 'CF'
   | 'ST';
 
-export type Rarity = 'Icon' | 'TOTY' | 'Heroes' | 'UCL' | 'Base';
+export type Rarity = 'Icon' | 'TOTY' | 'Heroes' | 'UCL' | 'Base' | 'Shapeshifter';
 
 export type PlayStyleId =
   | 'trickster'
@@ -102,11 +102,14 @@ export interface DraftPullResult {
   player: Player;
   pool: DraftPool;
   isPity: boolean;
+  coinsAwarded?: number;
 }
 
 export interface DraftPityState {
-  poolACount: number; // 0..69 (triggers Pool A at 70)
-  poolBCount: number; // 0..9 (triggers Pool B at 10)
+  poolACounter?: number; // 70 down to 1 (triggers Pool A at 0, resets to 70)
+  poolBCounter?: number; // 10 down to 1 (triggers Pool B at 0, resets to 10)
+  poolACount: number; // 0..69 mirror (70 - poolACounter)
+  poolBCount: number; // 0..9 mirror (10 - poolBCounter)
   totalPulls: number;
 }
 
@@ -386,6 +389,8 @@ export interface CloudUserProfile {
   h2hWinStreak: number;
   vsaWinStreak: number;
   draftPity: DraftPityState;
+  poolACounter?: number;
+  poolBCounter?: number;
   claimedSignings: string[];
   fomoPoints?: number;
   claimedFpMilestones?: number[];

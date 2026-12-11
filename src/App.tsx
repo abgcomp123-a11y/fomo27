@@ -31,6 +31,7 @@ import {
 import {
   ALL_PLAYERS_CATALOG,
   PLAYERS_DATABASE,
+  SHAPESHIFTER_POOL_A_PLAYERS,
   LEV_YASHIN_SIGNATURE,
   STARTER_SQUAD_IDS,
   INITIAL_QUESTS,
@@ -419,20 +420,40 @@ export default function App() {
 
   const [draftPity, setDraftPity] = useState<DraftPityState>(() => {
     const saved = localStorage.getItem('fc_draft_pity');
+    const savedA = localStorage.getItem('fc_pool_a_counter');
+    const savedB = localStorage.getItem('fc_pool_b_counter');
+    let parsed: Partial<DraftPityState> = {};
     if (saved !== null) {
       try {
-        const parsed = JSON.parse(saved);
-        if (typeof parsed.poolACount === 'number' && typeof parsed.poolBCount === 'number') {
-          return parsed;
-        }
+        parsed = JSON.parse(saved) as Partial<DraftPityState>;
       } catch {
-        // fallback to default pity counters
+        // ignore invalid JSON
       }
     }
+    const rawA =
+      savedA !== null && Number.isFinite(parseInt(savedA, 10))
+        ? parseInt(savedA, 10)
+        : typeof parsed.poolACounter === 'number' && Number.isFinite(parsed.poolACounter)
+          ? Math.floor(parsed.poolACounter)
+          : typeof parsed.poolACount === 'number' && Number.isFinite(parsed.poolACount)
+            ? 70 - Math.min(69, Math.max(0, Math.floor(parsed.poolACount)))
+            : 70;
+    const rawB =
+      savedB !== null && Number.isFinite(parseInt(savedB, 10))
+        ? parseInt(savedB, 10)
+        : typeof parsed.poolBCounter === 'number' && Number.isFinite(parsed.poolBCounter)
+          ? Math.floor(parsed.poolBCounter)
+          : typeof parsed.poolBCount === 'number' && Number.isFinite(parsed.poolBCount)
+            ? 10 - Math.min(9, Math.max(0, Math.floor(parsed.poolBCount)))
+            : 10;
+    const poolACounter = Math.max(1, Math.min(70, rawA));
+    const poolBCounter = Math.max(1, Math.min(10, rawB));
     return {
-      poolACount: 0,
-      poolBCount: 0,
-      totalPulls: 0
+      poolACounter,
+      poolBCounter,
+      poolACount: 70 - poolACounter,
+      poolBCount: 10 - poolBCounter,
+      totalPulls: typeof parsed.totalPulls === 'number' ? Math.max(0, Math.floor(parsed.totalPulls)) : 0,
     };
   });
 
@@ -461,7 +482,7 @@ export default function App() {
       const existingPlayerIds = new Set(existing.map((l) => l.playerId));
       const baseTs = Date.now();
       const extraListings = [...PLAYERS_DATABASE]
-        .filter((p) => !p.isSignatureExclusive && !existingPlayerIds.has(p.id))
+        .filter((p) => !p.isSignatureExclusive && p.rarity !== 'Shapeshifter' && !existingPlayerIds.has(p.id))
         .sort((a, b) => b.ovr - a.ovr)
         .map((p, idx) => ({
           id: `list_${p.id}_${idx}`,
@@ -473,12 +494,12 @@ export default function App() {
         }));
       const cleanExisting = existing.filter((l) => {
         const p = ALL_PLAYERS_CATALOG.find((item) => item.id === l.playerId);
-        return !p?.isSignatureExclusive;
+        return !p?.isSignatureExclusive && !(l.seller === 'System FC' && p?.rarity === 'Shapeshifter');
       });
       return [...cleanExisting, ...extraListings];
     };
 
-    const MARKET_SEED_VERSION = 'v4_sig_exclusivity';
+    const MARKET_SEED_VERSION = 'v5_shapeshifter_excl';
     const saved = localStorage.getItem('fc_market');
     const savedVer = localStorage.getItem('fc_market_seed_version');
     if (saved !== null) {
@@ -494,7 +515,7 @@ export default function App() {
         }
         return parsed.filter((l) => {
           const p = ALL_PLAYERS_CATALOG.find((item) => item.id === l.playerId);
-          return !p?.isSignatureExclusive;
+          return !p?.isSignatureExclusive && !(l.seller === 'System FC' && p?.rarity === 'Shapeshifter');
         });
       } catch {
         // fallback to full seeded market
@@ -657,6 +678,8 @@ export default function App() {
     localStorage.setItem('fc_selected_formation', squad.formation || DEFAULT_FORMATION_ID);
     localStorage.setItem('fc_inventory', JSON.stringify(userInventory));
     localStorage.setItem('fc_draft_pity', JSON.stringify(draftPity));
+    localStorage.setItem('fc_pool_a_counter', String(draftPity.poolACounter ?? 70));
+    localStorage.setItem('fc_pool_b_counter', String(draftPity.poolBCounter ?? 10));
     localStorage.setItem('fc_quests', JSON.stringify(quests));
     localStorage.setItem('fc_market', JSON.stringify(marketListings));
     localStorage.setItem('fc_division', JSON.stringify(divisionRank));
@@ -760,7 +783,31 @@ export default function App() {
     setSignatureBoxProgress(normalizeSignatureBoxProgress(profile.signatureBoxProgress));
     setUserInventory(profile.inventory);
     setSquad(cleanSquad);
-    setDraftPity(profile.draftPity);
+    const resolvedPoolACounter = Math.max(
+      1,
+      Math.min(
+        70,
+        profile.poolACounter ??
+          profile.draftPity?.poolACounter ??
+          (70 - Math.min(69, Math.max(0, profile.draftPity?.poolACount ?? 0)))
+      )
+    );
+    const resolvedPoolBCounter = Math.max(
+      1,
+      Math.min(
+        10,
+        profile.poolBCounter ??
+          profile.draftPity?.poolBCounter ??
+          (10 - Math.min(9, Math.max(0, profile.draftPity?.poolBCount ?? 0)))
+      )
+    );
+    setDraftPity({
+      poolACounter: resolvedPoolACounter,
+      poolBCounter: resolvedPoolBCounter,
+      poolACount: 70 - resolvedPoolACounter,
+      poolBCount: 10 - resolvedPoolBCounter,
+      totalPulls: profile.draftPity?.totalPulls ?? 0,
+    });
     setQuests(profile.quests);
     setDivisionRank(profile.divisionRank);
     setH2hStars(profile.h2hStars ?? 0);
@@ -940,6 +987,8 @@ export default function App() {
         h2hWinStreak,
         vsaWinStreak,
         draftPity,
+        poolACounter: draftPity.poolACounter ?? 70,
+        poolBCounter: draftPity.poolBCounter ?? 10,
         claimedSignings,
         fomoPoints,
         claimedFpMilestones,
@@ -1035,7 +1084,9 @@ export default function App() {
       highestVsaTierIndex: 0,
       h2hWinStreak: 0,
       vsaWinStreak: 0,
-      draftPity: { poolACount: 0, poolBCount: 0, totalPulls: 0 },
+      draftPity: { poolACounter: 70, poolBCounter: 10, poolACount: 0, poolBCount: 0, totalPulls: 0 },
+      poolACounter: 70,
+      poolBCounter: 10,
       claimedSignings: [],
       fomoPoints: 0,
       claimedFpMilestones: [],
@@ -1083,6 +1134,8 @@ export default function App() {
           h2hWinStreak,
           vsaWinStreak,
           draftPity,
+          poolACounter: draftPity.poolACounter ?? 70,
+          poolBCounter: draftPity.poolBCounter ?? 10,
           claimedSignings,
           fomoPoints,
           claimedFpMilestones,
@@ -1125,81 +1178,157 @@ export default function App() {
   };
 
   const handlePerformDraft = (count: 1 | 10): DraftPullResult[] | null => {
-    if (vouchers < count) return null;
+    const gemCost = count * 3000;
+    const useVouchers = vouchers >= count;
+    if (!useVouchers && gems < gemCost) return null;
 
-    const poolAPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 122 && p.ovr <= 124);
-    const poolBPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 118 && p.ovr <= 121);
-    const poolCPlayers = PLAYERS_DATABASE.filter((p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= 108 && p.ovr <= 117);
+    const poolAPlayers = SHAPESHIFTER_POOL_A_PLAYERS;
+    const poolBPlayers = PLAYERS_DATABASE.filter(
+      (p) =>
+        !p.starSigningExclusive &&
+        !p.isSignatureExclusive &&
+        p.rarity !== 'Shapeshifter' &&
+        p.ovr >= 119 &&
+        p.ovr <= 121
+    );
+    const poolCPlayers = PLAYERS_DATABASE.filter(
+      (p) =>
+        !p.starSigningExclusive &&
+        !p.isSignatureExclusive &&
+        p.rarity !== 'Shapeshifter' &&
+        p.ovr >= 114 &&
+        p.ovr <= 118
+    );
 
-    let nextA = draftPity.poolACount;
-    let nextB = draftPity.poolBCount;
+    let nextACounter =
+      draftPity.poolACounter ??
+      (70 - Math.min(69, Math.max(0, draftPity.poolACount ?? 0)));
+    let nextBCounter =
+      draftPity.poolBCounter ??
+      (10 - Math.min(9, Math.max(0, draftPity.poolBCount ?? 0)));
+
     const results: DraftPullResult[] = [];
     const newInventoryItems: InventoryItem[] = [];
     const batchTs = Date.now();
+    const coinsPerPull = 10000;
 
     for (let i = 0; i < count; i++) {
-      nextA += 1;
-      nextB += 1;
+      nextACounter -= 1;
+      nextBCounter -= 1;
 
       let pool: DraftPool;
       let isPity = false;
+      const roll = Math.random() * 100;
 
-      if (nextA >= 70 && nextB >= 10) {
-        // Both counters hit max on the same pull -> prioritize Pool A
+      if (nextACounter <= 0 || roll < 1.5) {
         pool = 'A';
-        isPity = true;
-        nextA = 0;
-        nextB = 9; // Keep Pool B guarantee primed for the very next non-Pool-A pull
-      } else if (nextA >= 70) {
-        pool = 'A';
-        isPity = true;
-        nextA = 0;
-      } else if (nextB >= 10) {
+        isPity = nextACounter <= 0;
+        nextACounter = 70;
+        nextBCounter = 10;
+      } else if (nextBCounter <= 0 || roll < 19.5) {
         pool = 'B';
-        isPity = true;
-        nextB = 0;
+        isPity = nextBCounter <= 0;
+        nextBCounter = 10;
       } else {
-        const roll = Math.random() * 100;
-        if (roll < 1.5) {
-          pool = 'A';
-          nextA = 0;
-        } else if (roll < 20.0) {
-          pool = 'B';
-          nextB = 0;
-        } else {
-          pool = 'C';
-        }
+        pool = 'C';
       }
 
       const sourcePool =
         pool === 'A' ? poolAPlayers : pool === 'B' ? poolBPlayers : poolCPlayers;
-      const picked = sourcePool[Math.floor(Math.random() * sourcePool.length)];
+      const pickedBase = sourcePool[Math.floor(Math.random() * sourcePool.length)];
+      const picked: Player = {
+        ...pickedBase,
+        altPositions: pickedBase.altPositions ?? getPlayerAltPositions(pickedBase),
+      };
       const instanceId = `draft_${batchTs}_${i}_${Math.random().toString(36).slice(2, 7)}`;
 
       results.push({
         instanceId,
         player: picked,
         pool,
-        isPity
+        isPity,
+        coinsAwarded: coinsPerPull,
       });
       newInventoryItems.push({
         instanceId,
         playerId: picked.id,
         level: 1,
-        rank: 0
+        rank: 0,
       });
     }
 
-    setVouchers((prev) => prev - count);
-    setDraftPity((prev) => ({
-      poolACount: nextA,
-      poolBCount: nextB,
-      totalPulls: prev.totalPulls + count
-    }));
-    setUserInventory((prev) => [...newInventoryItems, ...prev]);
-    setQuests((prev) =>
-      prev.map((q) => (q.id === 'q3' ? { ...q, progress: Math.min(q.target, q.progress + count) } : q))
+    const totalCoinsGained = count * coinsPerPull;
+    const nextVouchers = useVouchers ? vouchers - count : vouchers;
+    const nextGems = useVouchers ? gems : gems - gemCost;
+    const nextCoins = coins + totalCoinsGained;
+    const nextPity: DraftPityState = {
+      poolACounter: nextACounter,
+      poolBCounter: nextBCounter,
+      poolACount: 70 - nextACounter,
+      poolBCount: 10 - nextBCounter,
+      totalPulls: draftPity.totalPulls + count,
+    };
+    const nextInventory = [...newInventoryItems, ...userInventory];
+    const nextQuests = quests.map((q) =>
+      q.id === 'q3' ? { ...q, progress: Math.min(q.target, q.progress + count) } : q
     );
+
+    if (useVouchers) {
+      setVouchers(nextVouchers);
+    } else {
+      setGems(nextGems);
+    }
+    setCoins(nextCoins);
+    setDraftPity(nextPity);
+    setUserInventory(nextInventory);
+    setQuests(nextQuests);
+
+    localStorage.setItem('fc_vouchers', nextVouchers.toString());
+    localStorage.setItem('fc_gems', nextGems.toString());
+    localStorage.setItem('fc_coins', nextCoins.toString());
+    localStorage.setItem('fc_draft_pity', JSON.stringify(nextPity));
+    localStorage.setItem('fc_pool_a_counter', String(nextACounter));
+    localStorage.setItem('fc_pool_b_counter', String(nextBCounter));
+    localStorage.setItem('fc_inventory', JSON.stringify(nextInventory));
+
+    if (!isGuest && currentUsername && cloudHydratedRef.current) {
+      void syncUserProfileToCloud(currentUsername, {
+        ovr: teamOvr,
+        coins: nextCoins,
+        gems: nextGems,
+        shards,
+        rankUpPoints,
+        playstylePoints,
+        vouchers: nextVouchers,
+        lastDailyRewardDate,
+        dailyLoginStreak,
+        christmasProgress,
+        christmasGiftClaimCount,
+        signatureBoxProgress: signatureBoxProgressRef.current,
+        inventory: nextInventory,
+        startingXI: squad.positions,
+        bench: Array.from({ length: BENCH_SLOT_COUNT }, (_, idx) => squad.bench?.[idx] ?? null),
+        formation: squad.formation || DEFAULT_FORMATION_ID,
+        selectedFormation: squad.formation || DEFAULT_FORMATION_ID,
+        quests: nextQuests,
+        divisionRank,
+        h2hStars,
+        vsaStars,
+        totalStars: h2hStars + vsaStars,
+        highestH2hTierIndex,
+        highestVsaTierIndex,
+        h2hWinStreak,
+        vsaWinStreak,
+        draftPity: nextPity,
+        poolACounter: nextACounter,
+        poolBCounter: nextBCounter,
+        claimedSignings,
+        fomoPoints,
+        claimedFpMilestones,
+        ownedBadges,
+        equippedBadgeId,
+      });
+    }
 
     return results;
   };
@@ -1219,12 +1348,12 @@ export default function App() {
 
     userInventory.forEach((inv) => {
       if (!validIds.has(inv.instanceId)) return;
-      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      const p = ALL_PLAYERS_CATALOG.find((item) => item.id === inv.playerId);
       const ovr = p?.ovr ?? 110;
       if (ovr >= 122) {
         totalShards += 1500;
         voucherPoints += 6; // 3 Vouchers per Pool A card
-      } else if (ovr >= 118) {
+      } else if (ovr >= 119) {
         totalShards += 450;
         voucherPoints += 2; // 1 Voucher per Pool B card
       } else {
@@ -1507,12 +1636,14 @@ export default function App() {
     let awardedPlayer: Player | null = null;
     if (reward.guaranteedOvrCard !== null) {
       const exactPool = PLAYERS_DATABASE.filter(
-        (p) => !p.isSignatureExclusive && p.ovr === reward.guaranteedOvrCard
+        (p) => !p.isSignatureExclusive && p.rarity !== 'Shapeshifter' && p.ovr === reward.guaranteedOvrCard
       );
       const fallbackPool =
         exactPool.length > 0
           ? exactPool
-          : PLAYERS_DATABASE.filter((p) => !p.isSignatureExclusive && p.ovr >= reward.guaranteedOvrCard!);
+          : PLAYERS_DATABASE.filter(
+              (p) => !p.isSignatureExclusive && p.rarity !== 'Shapeshifter' && p.ovr >= reward.guaranteedOvrCard!
+            );
       if (fallbackPool.length > 0) {
         awardedPlayer = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
         const instanceId = `xmas_gift_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1613,7 +1744,11 @@ export default function App() {
           ? 20
           : 10;
     const eligible = PLAYERS_DATABASE.filter(
-      (p) => !p.starSigningExclusive && !p.isSignatureExclusive && p.ovr >= guaranteedOvr
+      (p) =>
+        !p.starSigningExclusive &&
+        !p.isSignatureExclusive &&
+        p.rarity !== 'Shapeshifter' &&
+        p.ovr >= guaranteedOvr
     );
     const pulled: Player[] = [];
     const newItems: InventoryItem[] = [];
@@ -1671,6 +1806,8 @@ export default function App() {
         h2hWinStreak,
         vsaWinStreak,
         draftPity,
+        poolACounter: draftPity.poolACounter ?? 70,
+        poolBCounter: draftPity.poolBCounter ?? 10,
         claimedSignings,
         fomoPoints,
         claimedFpMilestones,
@@ -1719,7 +1856,7 @@ export default function App() {
     let totalGained = 0;
     userInventory.forEach((inv) => {
       if (!validIds.has(inv.instanceId)) return;
-      const p = PLAYERS_DATABASE.find((item) => item.id === inv.playerId);
+      const p = ALL_PLAYERS_CATALOG.find((item) => item.id === inv.playerId);
       totalGained += getShardConvertValue(p?.ovr ?? 110);
     });
 
@@ -1794,6 +1931,8 @@ export default function App() {
         h2hWinStreak,
         vsaWinStreak,
         draftPity,
+        poolACounter: draftPity.poolACounter ?? 70,
+        poolBCounter: draftPity.poolBCounter ?? 10,
         claimedSignings,
         fomoPoints: nextFp,
         claimedFpMilestones: nextMilestones,
@@ -1873,7 +2012,12 @@ export default function App() {
       const minOvr = chosen.packOvrMin ?? 116;
       const maxOvr = chosen.packOvrMax ?? 120;
       const pool = PLAYERS_DATABASE.filter(
-        (p) => !p.isSignatureExclusive && !p.starSigningExclusive && p.ovr >= minOvr && p.ovr <= maxOvr
+        (p) =>
+          !p.isSignatureExclusive &&
+          !p.starSigningExclusive &&
+          p.rarity !== 'Shapeshifter' &&
+          p.ovr >= minOvr &&
+          p.ovr <= maxOvr
       );
       if (pool.length > 0) {
         const picked = pool[Math.floor(Math.random() * pool.length)];
@@ -1935,6 +2079,8 @@ export default function App() {
         h2hWinStreak,
         vsaWinStreak,
         draftPity,
+        poolACounter: draftPity.poolACounter ?? 70,
+        poolBCounter: draftPity.poolBCounter ?? 10,
         claimedSignings,
         fomoPoints: nextFp,
         claimedFpMilestones,
@@ -2131,6 +2277,7 @@ export default function App() {
         {currentScreen === 'draft' && (
           <DraftScreen
             vouchers={vouchers}
+            gems={gems}
             shards={shards}
             pityState={draftPity}
             playersDb={PLAYERS_DATABASE}

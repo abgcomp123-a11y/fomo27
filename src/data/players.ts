@@ -1538,22 +1538,115 @@ const RAW_PLAYERS_DATABASE: Player[] = [
   }
 ];
 
-export const PLAYERS_DATABASE: Player[] = RAW_PLAYERS_DATABASE.map((player) => {
+const RAW_SHAPESHIFTER_POOL_A: Player[] = [
+  {
+    id: 'p_ss_maldini_124',
+    name: 'Paolo Maldini',
+    shortName: 'Maldini',
+    position: 'LM',
+    altPositions: ['LW', 'LB', 'CM'],
+    ovr: 124,
+    rarity: 'Shapeshifter',
+    club: 'AC Milan Icons',
+    league: 'Shapeshifter Draft',
+    nation: 'Italy',
+    pace: 125,
+    shooting: 116,
+    passing: 122,
+    dribbling: 123,
+    defending: 118,
+    physical: 117,
+    skillMoves: 5,
+    weakFoot: 4,
+    marketValue: 95000000,
+    playStyles: [
+      { id: 'accelerator', tier: 'gold' },
+      { id: 'trickster', tier: 'silver' },
+    ],
+  },
+  {
+    id: 'p_ss_neuer_123',
+    name: 'Manuel Neuer',
+    shortName: 'Neuer',
+    position: 'CB',
+    altPositions: ['CDM', 'RB'],
+    ovr: 123,
+    rarity: 'Shapeshifter',
+    club: 'Bayern Munich',
+    league: 'Shapeshifter Draft',
+    nation: 'Germany',
+    pace: 112,
+    shooting: 84,
+    passing: 118,
+    dribbling: 109,
+    defending: 126,
+    physical: 125,
+    skillMoves: 3,
+    weakFoot: 4,
+    marketValue: 88000000,
+    playStyles: [
+      { id: 'anticipate', tier: 'gold' },
+      { id: 'bruiser', tier: 'silver' },
+    ],
+  },
+  {
+    id: 'p_ss_haaland_122',
+    name: 'Erling Haaland',
+    shortName: 'Haaland',
+    position: 'GK',
+    altPositions: ['CB'],
+    ovr: 122,
+    rarity: 'Shapeshifter',
+    club: 'Manchester City',
+    league: 'Shapeshifter Draft',
+    nation: 'Norway',
+    pace: 124,
+    shooting: 114,
+    passing: 118,
+    dribbling: 124,
+    defending: 124,
+    physical: 127,
+    skillMoves: 2,
+    weakFoot: 4,
+    marketValue: 82000000,
+    playStyles: [
+      { id: 'anticipate', tier: 'gold' },
+      { id: 'bruiser', tier: 'silver' },
+    ],
+  },
+];
+
+export const SHAPESHIFTER_POOL_A_PLAYERS: Player[] = RAW_SHAPESHIFTER_POOL_A.map((player) => {
   const portrait = PLAYER_PORTRAIT_META[player.name];
-  const altPositions = player.altPositions ?? getPlayerAltPositions(player);
   if (!portrait || player.imageUrl) {
-    return {
-      ...player,
-      altPositions,
-    };
+    return player;
   }
   return {
     ...player,
-    altPositions,
     imageUrl: portrait.imageUrl,
     imageCredit: portrait.imageCredit,
   };
 });
+
+export const PLAYERS_DATABASE: Player[] = [
+  ...RAW_PLAYERS_DATABASE.map((player) => {
+    const portrait = PLAYER_PORTRAIT_META[player.name];
+    const altPositions = player.altPositions ?? getPlayerAltPositions(player);
+    if (!portrait || player.imageUrl) {
+      return {
+        ...player,
+        altPositions,
+      };
+    }
+    return {
+      ...player,
+      altPositions,
+      imageUrl: portrait.imageUrl,
+      imageCredit: portrait.imageCredit,
+    };
+  }),
+  ...SHAPESHIFTER_POOL_A_PLAYERS,
+];
 
 export const LEV_YASHIN_SIGNATURE: Player = {
   id: 'p_sig_yashin_124',

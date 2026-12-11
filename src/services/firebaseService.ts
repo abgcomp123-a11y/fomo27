@@ -319,9 +319,29 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
   };
 
   const rawPity = (raw.draftPity || {}) as Partial<DraftPityState>;
+  const rawPoolACounter =
+    typeof raw.poolACounter === 'number' && Number.isFinite(raw.poolACounter)
+      ? Math.floor(raw.poolACounter)
+      : typeof rawPity.poolACounter === 'number' && Number.isFinite(rawPity.poolACounter)
+        ? Math.floor(rawPity.poolACounter)
+        : typeof rawPity.poolACount === 'number' && Number.isFinite(rawPity.poolACount)
+          ? 70 - Math.min(69, Math.max(0, Math.floor(rawPity.poolACount)))
+          : 70;
+  const rawPoolBCounter =
+    typeof raw.poolBCounter === 'number' && Number.isFinite(raw.poolBCounter)
+      ? Math.floor(raw.poolBCounter)
+      : typeof rawPity.poolBCounter === 'number' && Number.isFinite(rawPity.poolBCounter)
+        ? Math.floor(rawPity.poolBCounter)
+        : typeof rawPity.poolBCount === 'number' && Number.isFinite(rawPity.poolBCount)
+          ? 10 - Math.min(9, Math.max(0, Math.floor(rawPity.poolBCount)))
+          : 10;
+  const poolACounter = Math.max(1, Math.min(70, rawPoolACounter));
+  const poolBCounter = Math.max(1, Math.min(10, rawPoolBCounter));
   const draftPity: DraftPityState = {
-    poolACount: typeof rawPity.poolACount === 'number' ? rawPity.poolACount : 0,
-    poolBCount: typeof rawPity.poolBCount === 'number' ? rawPity.poolBCount : 0,
+    poolACounter,
+    poolBCounter,
+    poolACount: 70 - poolACounter,
+    poolBCount: 10 - poolBCounter,
     totalPulls: typeof rawPity.totalPulls === 'number' ? rawPity.totalPulls : 0,
   };
 
@@ -381,6 +401,8 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
     h2hWinStreak: typeof raw.h2hWinStreak === 'number' ? Math.max(0, Math.floor(raw.h2hWinStreak)) : 0,
     vsaWinStreak: typeof raw.vsaWinStreak === 'number' ? Math.max(0, Math.floor(raw.vsaWinStreak)) : 0,
     draftPity,
+    poolACounter,
+    poolBCounter,
     claimedSignings: toArray<string>(raw.claimedSignings),
     fomoPoints:
       typeof raw.fomoPoints === 'number' && Number.isFinite(raw.fomoPoints)
@@ -464,6 +486,8 @@ export async function createCloudAccount(
       h2hWinStreak: seed.h2hWinStreak ?? 0,
       vsaWinStreak: seed.vsaWinStreak ?? 0,
       draftPity: seed.draftPity,
+      poolACounter: seed.poolACounter ?? seed.draftPity.poolACounter ?? 70,
+      poolBCounter: seed.poolBCounter ?? seed.draftPity.poolBCounter ?? 10,
       claimedSignings: seed.claimedSignings,
       fomoPoints: seed.fomoPoints ?? 0,
       claimedFpMilestones: seed.claimedFpMilestones ?? [],
@@ -579,6 +603,8 @@ export async function syncUserProfileToCloud(
       h2hWinStreak: data.h2hWinStreak,
       vsaWinStreak: data.vsaWinStreak,
       draftPity: data.draftPity,
+      poolACounter: data.poolACounter ?? data.draftPity.poolACounter ?? 70,
+      poolBCounter: data.poolBCounter ?? data.draftPity.poolBCounter ?? 10,
       claimedSignings: data.claimedSignings,
       fomoPoints: data.fomoPoints ?? 0,
       claimedFpMilestones: data.claimedFpMilestones ?? [],

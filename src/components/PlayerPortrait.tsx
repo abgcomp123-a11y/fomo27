@@ -11,6 +11,8 @@ interface PlayerPortraitProps {
 
 function getRarityGlow(rarity: Rarity): string {
   switch (rarity) {
+    case 'Shapeshifter':
+      return 'from-emerald-400/35 via-fuchsia-500/20 to-transparent text-emerald-300/70';
     case 'Icon':
       return 'from-amber-400/25 via-yellow-500/10 to-transparent text-amber-300/60';
     case 'TOTY':
@@ -59,9 +61,46 @@ export const PlayerPortrait: React.FC<PlayerPortraitProps> = ({
   const [showAttribution, setShowAttribution] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     setActiveImgSrc(player.imageUrl);
     setAttemptedSummaryFallback(false);
     setWikiError(false);
+
+    if (!player.imageUrl && player.name) {
+      const cacheKey = player.name.trim();
+      if (wikiSummaryPortraitCache.has(cacheKey)) {
+        const cached = wikiSummaryPortraitCache.get(cacheKey);
+        if (cached) {
+          setActiveImgSrc(cached);
+        } else {
+          setWikiError(true);
+        }
+        return;
+      }
+
+      const slug = encodeURIComponent(cacheKey.replace(/\s+/g, '_'));
+      fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { thumbnail?: { source?: string }; originalimage?: { source?: string } } | null) => {
+          const fallbackUrl = data?.thumbnail?.source || data?.originalimage?.source || null;
+          wikiSummaryPortraitCache.set(cacheKey, fallbackUrl);
+          if (!cancelled) {
+            if (fallbackUrl) {
+              setActiveImgSrc(fallbackUrl);
+            } else {
+              setWikiError(true);
+            }
+          }
+        })
+        .catch(() => {
+          wikiSummaryPortraitCache.set(cacheKey, null);
+          if (!cancelled) setWikiError(true);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [player.imageUrl, player.name]);
 
   const handleImageError = async () => {
