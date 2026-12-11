@@ -2958,31 +2958,53 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       const midLineShiftAtk = THREE.MathUtils.clamp(ballAtkX * 0.56, -24, 24);
       const fwdLineShiftAtk = THREE.MathUtils.clamp(ballAtkX * 0.52, -16, 28);
 
-      // 1. Identify 1st Defender (closest non-controlled outfielder within 18m, or 28m on 2nd-man press)
-      const pressRange = isSecondManPress ? 28 : 18.5;
+      const isLoose = sim.ball.owner === null;
+      const ballSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
+      const predBallX = isLoose
+        ? THREE.MathUtils.clamp(ballX + sim.ball.vx * 0.28, -PITCH_LENGTH / 2 + 1.0, PITCH_LENGTH / 2 - 1.0)
+        : ballX;
+      const predBallZ = isLoose
+        ? THREE.MathUtils.clamp(ballZ + sim.ball.vz * 0.28, -PITCH_WIDTH / 2 + 1.0, PITCH_WIDTH / 2 - 1.0)
+        : ballZ;
+
+      // 1. Identify 1st Defender / Loose-Ball Chaser
+      // When the ball is loose in free space, never cap range to 18.5m — commit the closest outfielder anywhere on the pitch
+      const pressRange = isLoose ? Infinity : isSecondManPress ? 28 : 18.5;
       let firstDefIdx = -1;
       let firstDefDist = Infinity;
       for (let i = 0; i < defTeam.length; i++) {
         if (i === controlledIdx) continue;
         const p = defTeam[i];
         if (p.role === 'GK') continue;
-        const d = Math.hypot(p.x - ballX, p.z - ballZ);
+        if (isLoose && p.pickupCooldown > 0) continue;
+        const d = Math.hypot(p.x - predBallX, p.z - predBallZ);
         if (d <= pressRange && d < firstDefDist) {
           firstDefDist = d;
           firstDefIdx = i;
         }
       }
 
-      // If no one was inside 18.5m and opponent is dangerously in our half, still commit nearest defender
-      if (firstDefIdx === -1 && ballAtkX < 4) {
+      // Fallback if everyone eligible had brief pickupCooldown or if opponent is in our half
+      if (firstDefIdx === -1 && (isLoose || ballAtkX < 4)) {
         for (let i = 0; i < defTeam.length; i++) {
           if (i === controlledIdx) continue;
           const p = defTeam[i];
           if (p.role === 'GK') continue;
-          const d = Math.hypot(p.x - ballX, p.z - ballZ);
+          const d = Math.hypot(p.x - predBallX, p.z - predBallZ);
           if (d < firstDefDist) {
             firstDefDist = d;
             firstDefIdx = i;
+          }
+        }
+      }
+
+      // For user team off-ball on a loose ball (without 2nd-man press), don't crowd if controlled player is already closer
+      if (isLoose && !isSecondManPress && controlledIdx >= 0 && firstDefIdx >= 0) {
+        const ctrlP = defTeam[controlledIdx];
+        if (ctrlP && ctrlP.role !== 'GK' && ctrlP.ankleBrokenTimer <= 0) {
+          const ctrlDist = Math.hypot(ctrlP.x - predBallX, ctrlP.z - predBallZ);
+          if (ctrlDist <= firstDefDist + 2.5) {
+            firstDefIdx = -1;
           }
         }
       }
@@ -3034,12 +3056,20 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         }
 
         if (i === firstDefIdx) {
-          // 1st Defender: Sprint toward goal-side containment (between ball and own goal),
-          // closing cleanly into <1.6m standing-tackle window
-          const containDist = firstDefDist < 2.6 ? 0.65 : 1.35;
-          outX[i] = ballX + gx * containDist;
-          outZ[i] = ballZ + gz * containDist;
-          outSprint[i] = 1;
+          if (isLoose) {
+            // Loose ball in free space: sprint directly along predicted intercept trajectory
+            const dNow = Math.hypot(p.x - ballX, p.z - ballZ);
+            const leadT = THREE.MathUtils.clamp(dNow / Math.max(10.5, ballSpeed + 8.5), 0.05, 0.72);
+            outX[i] = THREE.MathUtils.clamp(ballX + sim.ball.vx * leadT, -PITCH_LENGTH / 2 + 1.0, PITCH_LENGTH / 2 - 1.0);
+            outZ[i] = THREE.MathUtils.clamp(ballZ + sim.ball.vz * leadT, -PITCH_WIDTH / 2 + 1.0, PITCH_WIDTH / 2 - 1.0);
+            outSprint[i] = 1;
+          } else {
+            // 1st Defender vs ball carrier: Sprint toward goal-side containment (between ball and own goal)
+            const containDist = firstDefDist < 2.6 ? 0.65 : 1.35;
+            outX[i] = ballX + gx * containDist;
+            outZ[i] = ballZ + gz * containDist;
+            outSprint[i] = 1;
+          }
           continue;
         }
 
@@ -3186,6 +3216,48 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         meta.runner2Idx = runner2Idx;
       }
 
+      // Loose-ball chaser when our team touched last (or AI pass/rebound) and ball has no owner
+      let looseChaserIdx = -1;
+      if (sim.ball.owner === null) {
+        const predBallX = THREE.MathUtils.clamp(ballX + sim.ball.vx * 0.28, -PITCH_LENGTH / 2 + 1.0, PITCH_LENGTH / 2 - 1.0);
+        const predBallZ = THREE.MathUtils.clamp(ballZ + sim.ball.vz * 0.28, -PITCH_WIDTH / 2 + 1.0, PITCH_WIDTH / 2 - 1.0);
+        const shouldAssignUserLoose =
+          recordMeta && !sim.lockedReceiverId && !sim.crossTargetId;
+        const shouldAssignOppLoose = !recordMeta && carrierIdx === -1;
+
+        if (shouldAssignOppLoose || shouldAssignUserLoose) {
+          let bestLooseDist = Infinity;
+          for (let i = 0; i < attTeam.length; i++) {
+            if (i === carrierIdx) continue;
+            const p = attTeam[i];
+            if (p.role === 'GK' || p.pickupCooldown > 0) continue;
+            const d = Math.hypot(p.x - predBallX, p.z - predBallZ);
+            if (d < bestLooseDist) {
+              bestLooseDist = d;
+              looseChaserIdx = i;
+            }
+          }
+          if (looseChaserIdx === -1 && shouldAssignOppLoose) {
+            for (let i = 0; i < attTeam.length; i++) {
+              if (i === carrierIdx) continue;
+              const p = attTeam[i];
+              if (p.role === 'GK') continue;
+              const d = Math.hypot(p.x - predBallX, p.z - predBallZ);
+              if (d < bestLooseDist) {
+                bestLooseDist = d;
+                looseChaserIdx = i;
+              }
+            }
+          }
+          if (shouldAssignUserLoose && looseChaserIdx >= 0 && carrier && carrier.role !== 'GK' && carrier.ankleBrokenTimer <= 0) {
+            const ctrlDist = Math.hypot(carrier.x - predBallX, carrier.z - predBallZ);
+            if (ctrlDist <= bestLooseDist + 2.5 && !sim.pressHeld) {
+              looseChaserIdx = -1;
+            }
+          }
+        }
+      }
+
       // 3. Assign every off-ball attacking teammate's target position
       for (let i = 0; i < attTeam.length; i++) {
         outSprint[i] = 0;
@@ -3193,6 +3265,16 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         if (p.role === 'GK' || i === carrierIdx) {
           outX[i] = p.x;
           outZ[i] = p.z;
+          continue;
+        }
+
+        if (i === looseChaserIdx) {
+          const ballSpeed = Math.hypot(sim.ball.vx, sim.ball.vz);
+          const dNow = Math.hypot(p.x - ballX, p.z - ballZ);
+          const leadT = THREE.MathUtils.clamp(dNow / Math.max(10.5, ballSpeed + 8.5), 0.05, 0.72);
+          outX[i] = THREE.MathUtils.clamp(ballX + sim.ball.vx * leadT, -PITCH_LENGTH / 2 + 1.0, PITCH_LENGTH / 2 - 1.0);
+          outZ[i] = THREE.MathUtils.clamp(ballZ + sim.ball.vz * leadT, -PITCH_WIDTH / 2 + 1.0, PITCH_WIDTH / 2 - 1.0);
+          outSprint[i] = 1;
           continue;
         }
 

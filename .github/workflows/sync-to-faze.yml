@@ -31,12 +31,6 @@ jobs:
 
       - name: Mirror files (keep target workflows)
         run: |
-          echo "Source fomo27 ref: ${GITHUB_REF_NAME} (${GITHUB_SHA})"
-          echo "Target Fazmo27 branch: $(git -C fazmo27 rev-parse --abbrev-ref HEAD)"
-          echo "--- fomo27 stadiumBuilder.ts (274-282) ---"
-          sed -n '274,282p' fomo27/src/three/stadiumBuilder.ts || true
-          echo "--- fazmo27 stadiumBuilder.ts before rsync (274-282) ---"
-          sed -n '274,282p' fazmo27/src/three/stadiumBuilder.ts || true
           rsync -a --delete \
             --exclude='.git' \
             --exclude='.github/workflows' \
