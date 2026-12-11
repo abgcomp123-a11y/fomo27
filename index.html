@@ -14,7 +14,6 @@
         const cfHost = "fomo27" + ".pages.dev";
         const target = "https://" + cfHost;
 
-        // Only redirect if we are NOT already on Cloudflare Pages
         if (window.location.hostname !== cfHost) {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 2500);
@@ -22,10 +21,10 @@
           fetch(target, { mode: "no-cors", cache: "no-store", signal: controller.signal })
             .then(() => {
               clearTimeout(timeout);
-              window.location.replace(target + window.location.pathname + window.location.search);
+              window.location.replace(target + window.location.search);
             })
             .catch(() => {
-              // Cloudflare site unreachable or timed out -> stay here and load normal app
+              // Cloudflare unreachable -> stay on GitHub Pages and load normal app
             });
         }
       })();
