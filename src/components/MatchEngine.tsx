@@ -783,7 +783,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     // 3. Scene, Fog & Studio Environment
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x060b16);
-    scene.fog = new THREE.FogExp2(0x060b16, 0.0042);
+    scene.fog = new THREE.FogExp2(0x060b16, 0.0028);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
@@ -792,7 +792,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     // 4. Elevated Tele Broadcast Camera
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
-    const camera = new THREE.PerspectiveCamera(46, aspect, 0.5, 320);
+    const camera = new THREE.PerspectiveCamera(46, aspect, 0.5, 480);
     camera.position.set(0, 26, 35);
     camera.lookAt(0, 0, 0);
 
