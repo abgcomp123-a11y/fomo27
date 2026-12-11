@@ -9,10 +9,30 @@
     <meta property="og:description" content="FC Mobile-inspired esports ultimate team simulator with Draft Mode, Division Rivals, Market, Store, and Quests." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        const cfHost = "fomo27" + ".pages.dev";
+        const target = "https://" + cfHost;
+
+        if (window.location.hostname.endsWith(".github.io")) {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 2500);
+
+          fetch(target, { mode: "no-cors", cache: "no-store", signal: controller.signal })
+            .then(() => {
+              clearTimeout(timeout);
+              window.location.replace(target + window.location.search);
+            })
+            .catch(() => {
+              clearTimeout(timeout);
+              // Cloudflare unreachable -> stay on GitHub Pages and load normal app
+            });
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
