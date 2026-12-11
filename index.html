@@ -14,7 +14,7 @@
         const cfHost = "fomo27" + ".pages.dev";
         const target = "https://" + cfHost;
 
-        if (window.location.hostname !== cfHost) {
+        if (window.location.hostname.endsWith(".github.io")) {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 2500);
 
@@ -24,6 +24,7 @@
               window.location.replace(target + window.location.search);
             })
             .catch(() => {
+              clearTimeout(timeout);
               // Cloudflare unreachable -> stay on GitHub Pages and load normal app
             });
         }
