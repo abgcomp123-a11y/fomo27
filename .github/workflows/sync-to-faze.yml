@@ -1,0 +1,54 @@
+name: Sync fomo27 to Fazmo27
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-to-faze
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: "!contains(github.event.head_commit.message, '[skip sync]') && !contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fomo27
+        uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: Sync changes to Fazmo27
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.GH_PAT || secrets.FAZMO_TOKEN || secrets.FAZE_TOKEN || secrets.PAT }}
+          TARGET_REPO: abgcomp123-a11y/Fazmo27
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::error::Missing SYNC_TOKEN secret. Add your Classic GitHub PAT (with 'repo' scope) as SYNC_TOKEN in this repo's Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git clone "https://x-access-token:${SYNC_TOKEN}@github.com/${TARGET_REPO}.git" target
+          cd target
+          TARGET_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='.github/workflows' \
+            ../source/ ./
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Fazmo27 is already up to date with fomo27."
+            exit 0
+          fi
+
+          git add -A
+          git commit -m "Sync from fomo27 (${GITHUB_SHA::7}) [skip sync] [skip ci]"
+          git push origin "HEAD:${TARGET_BRANCH}"
