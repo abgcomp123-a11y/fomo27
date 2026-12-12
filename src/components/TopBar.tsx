@@ -14,6 +14,8 @@ import {
   Crown,
   Star,
   Maximize,
+  Users,
+  Mail,
 } from 'lucide-react';
 import { BADGE_STORE_EXPIRES_AT, WINTER_BADGE_ID } from '../types';
 import { formatDivisionWithStars } from '../utils/divisionRivals';
@@ -33,6 +35,10 @@ interface TopBarProps {
   currentUsername: string | null;
   isGuest: boolean;
   isOwner: boolean;
+  pendingFriendRequestsCount?: number;
+  unreadInboxCount?: number;
+  onOpenFriends: () => void;
+  onOpenInbox: () => void;
   onOpenOwnerStudio: () => void;
   onOpenAuth: (mode?: 'login' | 'register') => void;
   onSignOut: () => void;
@@ -53,6 +59,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   currentUsername,
   isGuest,
   isOwner,
+  pendingFriendRequestsCount = 0,
+  unreadInboxCount = 0,
+  onOpenFriends,
+  onOpenInbox,
   onOpenOwnerStudio,
   onOpenAuth,
   onSignOut,
@@ -260,6 +270,43 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </div>
         )}
+
+        {/* Friends Button */}
+        <button
+          type="button"
+          onClick={onOpenFriends}
+          title="Friends & Squads"
+          className="relative flex items-center gap-1.5 px-2.5 py-1.5 [@media(max-height:540px)]:py-1 [@media(max-height:540px)]:px-2 rounded-xl bg-slate-900/95 border border-cyan-500/40 hover:border-cyan-400 text-cyan-200 hover:text-white transition-all whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Users className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+          <span className="hidden sm:inline text-xs font-black uppercase tracking-wider">
+            Friends
+          </span>
+          {pendingFriendRequestsCount > 0 && (
+            <span
+              title={`${pendingFriendRequestsCount} pending friend request${pendingFriendRequestsCount > 1 ? 's' : ''}`}
+              className="w-2.5 h-2.5 rounded-full bg-rose-500 border border-slate-950 shrink-0"
+            />
+          )}
+        </button>
+
+        {/* Inbox Button */}
+        <button
+          type="button"
+          onClick={onOpenInbox}
+          title="Club Inbox"
+          className="relative flex items-center gap-1.5 px-2.5 py-1.5 [@media(max-height:540px)]:py-1 [@media(max-height:540px)]:px-2 rounded-xl bg-slate-900/95 border border-amber-500/40 hover:border-amber-400 text-amber-200 hover:text-white transition-all whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Mail className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className="hidden sm:inline text-xs font-black uppercase tracking-wider">
+            Inbox
+          </span>
+          {unreadInboxCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] leading-none font-black font-mono tabular-nums shrink-0">
+              {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Right: Horizontal Currency Pill Row */}

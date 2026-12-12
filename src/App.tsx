@@ -27,6 +27,13 @@ import {
   ChristmasDailyProgress,
   ChristmasMatchChallenge,
   SignatureBoxProgress,
+  FriendRequestRecord,
+  FriendSquadPreview,
+  GlobalAnnouncement,
+  InboxMessage,
+  CustomOpponentConfig,
+  MatchPlayerSpec,
+  PreMatchShowcaseConfig,
 } from './types';
 import {
   ALL_PLAYERS_CATALOG,
@@ -38,7 +45,9 @@ import {
   STAR_SIGNINGS_GALLERY,
 } from './data/players';
 import {
+  ALL_FORMATIONS,
   BENCH_SLOT_COUNT,
+  buildAiOpponentLineup,
   DEFAULT_FORMATION_ID,
   getFormationDefinition,
   getFormationSlots,
@@ -72,17 +81,26 @@ import {
 import {
   clearActiveMatchFromStorage,
   createCloudAccount,
+  createWelcomeInboxMessage,
   db,
   fetchCloudProfile,
   fetchMatchRoom,
   isClubOwner,
   loadActiveMatchFromStorage,
   loginCloudAccount,
+  normalizeClaimedAnnouncements,
+  normalizeInboxMessages,
   OnlineRoomRecord,
+  pushInboxMessageToCloud,
   reconnectMatchPresence,
   saveActiveMatchToStorage,
+  saveClaimedAnnouncementsToCloud,
+  saveUserInboxToCloud,
+  subscribeGlobalAnnouncements,
   subscribeMatchRoom,
+  subscribeUserSocialData,
   syncUserProfileToCloud,
+  WELCOME_INBOX_ID,
 } from './services/firebaseService';
 import { ref as dbRef, set as dbSet } from 'firebase/database';
 import { TopBar } from './components/TopBar';
@@ -90,6 +108,9 @@ import { BottomNav } from './components/BottomNav';
 import { AuthScreen } from './components/AuthScreen';
 import { OwnerStudioModal } from './components/OwnerStudioModal';
 import { SettingsCreditsModal } from './components/SettingsCreditsModal';
+import { FriendsModal } from './components/FriendsModal';
+import { InboxModal } from './components/InboxModal';
+import { GlobalAnnouncementModal } from './components/GlobalAnnouncementModal';
 import { HomeScreen, HomeRejoinBannerInfo } from './screens/HomeScreen';
 import { DraftScreen } from './screens/DraftScreen';
 import { MyClubScreen } from './screens/MyClubScreen';
@@ -103,6 +124,7 @@ import { SignatureBoxScreen } from './screens/SignatureBoxScreen';
 import { PackOpeningModal } from './components/PackOpeningModal';
 import { MatchEngine } from './components/MatchEngine';
 import {
+  buildWinterAllStarsLineup,
   ChristmasGiftReward,
   createEmptyChristmasProgress,
   getChristmasGiftRewardForClaimCount,
@@ -647,6 +669,36 @@ export default function App() {
 
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('home');
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [showFriendsModal, setShowFriendsModal] = useState<boolean>(false);
+  const [showInboxModal, setShowInboxModal] = useState<boolean>(false);
+  const [showAnnouncementComposer, setShowAnnouncementComposer] = useState<boolean>(false);
+  const [friends, setFriends] = useState<string[]>([]);
+  const [friendRequests, setFriendRequests] = useState<FriendRequestRecord[]>([]);
+  const [globalAnnouncements, setGlobalAnnouncements] = useState<GlobalAnnouncement[]>([]);
+  const [claimedAnnouncements, setClaimedAnnouncements] = useState<string[]>(() => {
+    try {
+      const savedUser = localStorage.getItem('fc_active_user');
+      const key = savedUser && savedUser.trim() ? 'fc_claimed_announcements' : 'fc_claimed_announcements_guest';
+      const raw = localStorage.getItem(key) ?? localStorage.getItem('fc_claimed_announcements');
+      return raw ? normalizeClaimedAnnouncements(JSON.parse(raw)) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [inboxMessages, setInboxMessages] = useState<InboxMessage[]>(() => {
+    try {
+      const raw = localStorage.getItem('fc_inbox');
+      const seeded = localStorage.getItem('fc_inbox_welcome_seeded') === 'true';
+      const parsed = raw ? normalizeInboxMessages(JSON.parse(raw)) : [];
+      if (!seeded && !parsed.some((m) => m.id === WELCOME_INBOX_ID)) {
+        localStorage.setItem('fc_inbox_welcome_seeded', 'true');
+        return [createWelcomeInboxMessage(), ...parsed];
+      }
+      return parsed;
+    } catch {
+      return [createWelcomeInboxMessage()];
+    }
+  });
   const [activeMatchMode, setActiveMatchMode] = useState<'vs_attack' | 'h2h' | null>(null);
   const [activeChristmasChallenge, setActiveChristmasChallenge] = useState<ChristmasMatchChallenge | null>(null);
   const [lastClaimedChristmasGift, setLastClaimedChristmasGift] = useState<{
@@ -655,6 +707,9 @@ export default function App() {
   } | null>(null);
   const [activeOnlineConfig, setActiveOnlineConfig] = useState<OnlineMatchConfig | undefined>(undefined);
   const [activeVsaConfig, setActiveVsaConfig] = useState<VsaOnlineConfig | undefined>(undefined);
+  const [activeCustomOpponent, setActiveCustomOpponent] = useState<CustomOpponentConfig | null>(null);
+  const [activeFriendlyMatch, setActiveFriendlyMatch] = useState<boolean>(false);
+  const [activePreMatchShowcase, setActivePreMatchShowcase] = useState<PreMatchShowcaseConfig | null>(null);
   const [lastMatchRewardSummary, setLastMatchRewardSummary] = useState<MatchRewardSummary | null>(null);
   const [rejoinRoom, setRejoinRoom] = useState<OnlineRoomRecord | null>(null);
   const [rejoinRole, setRejoinRole] = useState<'host' | 'guest'>('host');
@@ -698,6 +753,7 @@ export default function App() {
     } else {
       localStorage.removeItem('fc_equipped_badge_id');
     }
+    localStorage.setItem('fc_inbox', JSON.stringify(inboxMessages));
   }, [
     shards,
     claimedSignings,
@@ -727,6 +783,7 @@ export default function App() {
     claimedFpMilestones,
     ownedBadges,
     equippedBadgeId,
+    inboxMessages,
   ]);
 
   const baseTeamOvrBreakdown = computeSquadOvrBreakdown(squad, userInventory, ALL_PLAYERS_CATALOG);
@@ -738,6 +795,84 @@ export default function App() {
     totalOvr: teamOvr,
   };
   const isOwner = !isGuest && isClubOwner(currentUsername, isOwnerFlag);
+  const isExactOwnerAccount = !isGuest && (currentUsername || '').trim().toLowerCase() === 'owner';
+
+  const getDismissedStorageKey = (uname: string | null, guest: boolean) =>
+    `fc_dismissed_announcements_${!guest && uname ? uname.trim().toLowerCase() : 'guest'}`;
+
+  const loadDismissedAnnouncements = (uname: string | null, guest: boolean): Set<string> => {
+    try {
+      const raw = localStorage.getItem(getDismissedStorageKey(uname, guest));
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  };
+
+  const addDismissedAnnouncements = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const key = getDismissedStorageKey(currentUsername, isGuest);
+    const set = loadDismissedAnnouncements(currentUsername, isGuest);
+    ids.forEach((id) => set.add(id));
+    localStorage.setItem(key, JSON.stringify(Array.from(set)));
+  };
+
+  const mergeAnnouncementsIntoInbox = (
+    baseInbox: InboxMessage[],
+    announcements: GlobalAnnouncement[],
+    claimedIds: string[],
+    uname: string | null,
+    guest: boolean
+  ): InboxMessage[] => {
+    const claimedSet = new Set(claimedIds);
+    const dismissedSet = loadDismissedAnnouncements(uname, guest);
+    const annById = new Map(announcements.map((a) => [a.id, a]));
+    const existingIds = new Set<string>();
+    const out: InboxMessage[] = [];
+
+    baseInbox.forEach((msg) => {
+      if (msg.isGlobalAnnouncement) {
+        if (dismissedSet.has(msg.id)) return;
+        const activeAnn = annById.get(msg.id);
+        const isClaimed = Boolean(msg.claimed || claimedSet.has(msg.id));
+        if (!activeAnn && !isClaimed) {
+          // Announcement removed by owner before being claimed
+          return;
+        }
+        existingIds.add(msg.id);
+        out.push({
+          ...msg,
+          sender: activeAnn?.sender || msg.sender || 'ANNOUNCEMENT FROM ABG',
+          title: activeAnn?.title || msg.title,
+          body: activeAnn?.body || msg.body,
+          reward: activeAnn?.reward ?? msg.reward,
+          ...(activeAnn?.reward || msg.reward ? { claimed: isClaimed } : {}),
+        });
+      } else {
+        existingIds.add(msg.id);
+        out.push(msg);
+      }
+    });
+
+    announcements.forEach((ann) => {
+      if (existingIds.has(ann.id)) return;
+      if (dismissedSet.has(ann.id)) return;
+      if (claimedSet.has(ann.id)) return;
+      out.push({
+        id: ann.id,
+        sender: ann.sender || 'ANNOUNCEMENT FROM ABG',
+        isGlobalAnnouncement: true,
+        title: ann.title,
+        body: ann.body,
+        sentAt: ann.sentAt,
+        read: false,
+        ...(ann.reward ? { reward: ann.reward, claimed: false } : {}),
+      });
+    });
+
+    return out.sort((a, b) => b.sentAt - a.sentAt);
+  };
 
   const applyCloudProfile = (profile: CloudUserProfile) => {
     cloudHydratedRef.current = false;
@@ -832,8 +967,39 @@ export default function App() {
       badgeExpired && rawEquippedBadge === WINTER_BADGE_ID ? null : rawEquippedBadge;
     setOwnedBadges(filteredOwnedBadges);
     setEquippedBadgeId(activeEquippedBadge);
+    setFriends(profile.friends ?? []);
+    setFriendRequests(profile.friendRequests ?? []);
+    const cloudClaimedAnn = normalizeClaimedAnnouncements(profile.claimedAnnouncements ?? []);
+    setClaimedAnnouncements(cloudClaimedAnn);
+    localStorage.setItem('fc_claimed_announcements', JSON.stringify(cloudClaimedAnn));
+
+    const cloudInbox = normalizeInboxMessages(profile.inbox ?? []);
+    const userWelcomeKey = `fc_inbox_welcome_seeded_${profile.username}`;
+    const welcomeAlreadySeeded = localStorage.getItem(userWelcomeKey) === 'true';
+    let resolvedInbox = cloudInbox;
+    if (!welcomeAlreadySeeded && !cloudInbox.some((m) => m.id === WELCOME_INBOX_ID)) {
+      localStorage.setItem(userWelcomeKey, 'true');
+      const welcomeMsg = createWelcomeInboxMessage();
+      resolvedInbox = [welcomeMsg, ...cloudInbox];
+      void saveUserInboxToCloud(profile.username, resolvedInbox);
+    } else {
+      localStorage.setItem(userWelcomeKey, 'true');
+    }
+    resolvedInbox = mergeAnnouncementsIntoInbox(
+      resolvedInbox,
+      globalAnnouncements,
+      cloudClaimedAnn,
+      profile.username,
+      false
+    );
+    setInboxMessages(resolvedInbox);
+    localStorage.setItem('fc_inbox', JSON.stringify(resolvedInbox));
+
     setCurrentUsername(profile.username);
     setIsOwnerFlag(Boolean(profile.isOwner || isClubOwner(profile.username)));
+    if (profile.username.trim().toLowerCase() !== 'owner') {
+      setShowAnnouncementComposer(false);
+    }
     setIsGuest(false);
     localStorage.removeItem('fc_is_guest');
     localStorage.setItem('fc_active_user', profile.username);
@@ -954,6 +1120,71 @@ export default function App() {
     });
     return () => unsub();
   }, [activeMatchMode, currentUsername, isGuest]);
+
+  // Live Firebase subscription for Global Announcements Feed
+  useEffect(() => {
+    const unsub = subscribeGlobalAnnouncements((announcements) => {
+      setGlobalAnnouncements(announcements);
+    });
+    return () => unsub();
+  }, []);
+
+  // Live Firebase subscription for Friends, Friend Requests, Club Inbox & Claimed Announcements
+  useEffect(() => {
+    if (!currentUsername || isGuest) {
+      setFriends([]);
+      setFriendRequests([]);
+      return;
+    }
+    const unsub = subscribeUserSocialData(currentUsername, {
+      onFriends: (nextFriends) => setFriends(nextFriends),
+      onFriendRequests: (nextReqs) => setFriendRequests(nextReqs),
+      onClaimedAnnouncements: (nextClaimed) => {
+        setClaimedAnnouncements(nextClaimed);
+        localStorage.setItem('fc_claimed_announcements', JSON.stringify(nextClaimed));
+      },
+      onInbox: (nextInbox) => {
+        setInboxMessages((prev) => {
+          const userWelcomeKey = `fc_inbox_welcome_seeded_${currentUsername}`;
+          const seeded = localStorage.getItem(userWelcomeKey) === 'true';
+          if (nextInbox.length === 0 && !seeded) {
+            return prev;
+          }
+          const merged = mergeAnnouncementsIntoInbox(
+            nextInbox,
+            globalAnnouncements,
+            claimedAnnouncements,
+            currentUsername,
+            false
+          );
+          localStorage.setItem('fc_inbox', JSON.stringify(merged));
+          return merged;
+        });
+      },
+    });
+    return () => unsub();
+  }, [currentUsername, isGuest, globalAnnouncements, claimedAnnouncements]);
+
+  // Automatically sync active Global Announcements into Inbox whenever feed or claimed list updates
+  useEffect(() => {
+    setInboxMessages((prev) => {
+      const merged = mergeAnnouncementsIntoInbox(
+        prev,
+        globalAnnouncements,
+        claimedAnnouncements,
+        currentUsername,
+        isGuest
+      );
+      if (JSON.stringify(merged) === JSON.stringify(prev)) {
+        return prev;
+      }
+      localStorage.setItem('fc_inbox', JSON.stringify(merged));
+      if (!isGuest && currentUsername && cloudHydratedRef.current) {
+        void saveUserInboxToCloud(currentUsername, merged);
+      }
+      return merged;
+    });
+  }, [globalAnnouncements, claimedAnnouncements, currentUsername, isGuest]);
 
   // Auto-sync currencies, OVR, inventory, ranks, PlayStyle Points, Stars, Starting XI, bench & quests to Firebase RTDB
   useEffect(() => {
@@ -1092,6 +1323,7 @@ export default function App() {
       claimedFpMilestones: [],
       ownedBadges: [],
       equippedBadgeId: null,
+      claimedAnnouncements: [],
     };
   };
 
@@ -1141,6 +1373,7 @@ export default function App() {
           claimedFpMilestones,
           ownedBadges,
           equippedBadgeId,
+          claimedAnnouncements,
         }
       : buildFreshClubSeed();
 
@@ -1155,7 +1388,17 @@ export default function App() {
   const handlePlayAsGuest = () => {
     cloudHydratedRef.current = false;
     setCurrentUsername(null);
+    setIsOwnerFlag(false);
+    setShowAnnouncementComposer(false);
     setIsGuest(true);
+    setFriends([]);
+    setFriendRequests([]);
+    try {
+      const guestRaw = localStorage.getItem('fc_claimed_announcements_guest');
+      setClaimedAnnouncements(guestRaw ? normalizeClaimedAnnouncements(JSON.parse(guestRaw)) : []);
+    } catch {
+      setClaimedAnnouncements([]);
+    }
     localStorage.removeItem('fc_active_user');
     localStorage.setItem('fc_is_guest', 'true');
     setShowAuthModal(false);
@@ -1165,9 +1408,15 @@ export default function App() {
   const handleSignOut = () => {
     cloudHydratedRef.current = false;
     setCurrentUsername(null);
+    setIsOwnerFlag(false);
+    setShowAnnouncementComposer(false);
     setIsGuest(false);
+    setFriends([]);
+    setFriendRequests([]);
+    setClaimedAnnouncements([]);
     localStorage.removeItem('fc_active_user');
     localStorage.removeItem('fc_is_guest');
+    localStorage.removeItem('fc_claimed_announcements');
     setAuthDefaultMode('login');
     setShowAuthModal(true);
   };
@@ -2100,6 +2349,189 @@ export default function App() {
     };
   };
 
+  const pushClubInboxNotification = (msg: InboxMessage) => {
+    setInboxMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      const next = [msg, ...prev].slice(0, 60);
+      localStorage.setItem('fc_inbox', JSON.stringify(next));
+      return next;
+    });
+    if (!isGuest && currentUsername) {
+      void pushInboxMessageToCloud(currentUsername, msg);
+    }
+  };
+
+  const handleMarkInboxRead = (messageId: string) => {
+    setInboxMessages((prev) => {
+      const next = prev.map((m) => (m.id === messageId ? { ...m, read: true } : m));
+      localStorage.setItem('fc_inbox', JSON.stringify(next));
+      if (!isGuest && currentUsername) void saveUserInboxToCloud(currentUsername, next);
+      return next;
+    });
+  };
+
+  const handleMarkAllInboxRead = () => {
+    setInboxMessages((prev) => {
+      const next = prev.map((m) => ({ ...m, read: true }));
+      localStorage.setItem('fc_inbox', JSON.stringify(next));
+      if (!isGuest && currentUsername) void saveUserInboxToCloud(currentUsername, next);
+      return next;
+    });
+  };
+
+  const handleDeleteInboxMessage = (messageId: string) => {
+    const removedMsg = inboxMessages.find((m) => m.id === messageId);
+    if (removedMsg?.isGlobalAnnouncement) {
+      addDismissedAnnouncements([messageId]);
+    }
+    setInboxMessages((prev) => {
+      const next = prev.filter((m) => m.id !== messageId);
+      localStorage.setItem('fc_inbox', JSON.stringify(next));
+      if (!isGuest && currentUsername) void saveUserInboxToCloud(currentUsername, next);
+      return next;
+    });
+  };
+
+  const handleClearReadInbox = () => {
+    const clearedAnnIds = inboxMessages
+      .filter((m) => m.isGlobalAnnouncement && m.read && (!m.reward || m.claimed))
+      .map((m) => m.id);
+    if (clearedAnnIds.length > 0) {
+      addDismissedAnnouncements(clearedAnnIds);
+    }
+    setInboxMessages((prev) => {
+      const next = prev.filter((m) => !(m.read && (!m.reward || m.claimed)));
+      localStorage.setItem('fc_inbox', JSON.stringify(next));
+      if (!isGuest && currentUsername) void saveUserInboxToCloud(currentUsername, next);
+      return next;
+    });
+  };
+
+  const handleClaimInboxReward = (messageId: string) => {
+    const target = inboxMessages.find((m) => m.id === messageId);
+    if (!target || !target.reward || target.claimed) return;
+    if (target.isGlobalAnnouncement && claimedAnnouncements.includes(target.id)) return;
+
+    const r = target.reward;
+    if (r.coins && r.coins > 0) setCoins((prev) => prev + r.coins!);
+    if (r.gems && r.gems > 0) setGems((prev) => prev + r.gems!);
+    if (r.fp && r.fp > 0) setFomoPoints((prev) => prev + r.fp!);
+    if (r.pp && r.pp > 0) setPlaystylePoints((prev) => prev + r.pp!);
+    if (r.vouchers && r.vouchers > 0) setVouchers((prev) => prev + r.vouchers!);
+
+    if (target.isGlobalAnnouncement) {
+      const nextClaimed = normalizeClaimedAnnouncements([...claimedAnnouncements, target.id]);
+      setClaimedAnnouncements(nextClaimed);
+      localStorage.setItem('fc_claimed_announcements', JSON.stringify(nextClaimed));
+      if (isGuest || !currentUsername) {
+        localStorage.setItem('fc_claimed_announcements_guest', JSON.stringify(nextClaimed));
+      } else {
+        void saveClaimedAnnouncementsToCloud(currentUsername, nextClaimed);
+      }
+    }
+
+    setInboxMessages((prev) => {
+      const next = prev.map((m) =>
+        m.id === messageId ? { ...m, read: true, claimed: true } : m
+      );
+      localStorage.setItem('fc_inbox', JSON.stringify(next));
+      if (!isGuest && currentUsername) void saveUserInboxToCloud(currentUsername, next);
+      return next;
+    });
+  };
+
+  const launchMatchWithShowcase = (params: {
+    mode: 'vs_attack' | 'h2h';
+    onlineConfig?: OnlineMatchConfig;
+    onlineVsaConfig?: VsaOnlineConfig;
+    christmasChallenge?: ChristmasMatchChallenge | null;
+    customOpponent?: CustomOpponentConfig | null;
+    isFriendly?: boolean;
+  }) => {
+    const userLineup = resolveSquadLineup(squad, userInventory, ALL_PLAYERS_CATALOG);
+    const isFriendly = Boolean(params.isFriendly);
+
+    let modeLabel = 'Division Rivals · Head-to-Head';
+    let oppClubName = 'Rivals AI';
+    let oppTeamOvr = 120;
+    let oppFormation = '4-3-3';
+    let oppBadgeId: string | null = null;
+    let oppLineup: MatchPlayerSpec[] = [];
+    let resolvedCustomOpponent: CustomOpponentConfig | null = params.customOpponent ?? null;
+
+    if (params.christmasChallenge) {
+      const isSkill = params.christmasChallenge.kind === 'skill';
+      modeLabel = isSkill
+        ? `Christmas Event · ${params.christmasChallenge.title}`
+        : `Christmas Event · ${params.christmasChallenge.title}`;
+      oppClubName = isSkill ? 'Winter Training XI' : 'Winter All-Stars';
+      oppTeamOvr = isSkill ? 118 : 122;
+      oppFormation = '4-3-3';
+      oppLineup = buildWinterAllStarsLineup();
+    } else if (isFriendly && params.customOpponent) {
+      modeLabel = `Friendly Match · vs ${params.customOpponent.teamName}`;
+      oppClubName = params.customOpponent.teamName;
+      oppTeamOvr = params.customOpponent.teamOvr;
+      oppFormation = params.customOpponent.formation;
+      oppBadgeId = params.customOpponent.badgeId ?? null;
+      oppLineup = params.customOpponent.lineup;
+      resolvedCustomOpponent = params.customOpponent;
+    } else if (params.onlineConfig) {
+      modeLabel = 'Online Head-to-Head';
+      oppClubName = params.onlineConfig.opponentUsername;
+      oppTeamOvr = params.onlineConfig.opponentOvr;
+      oppFormation = 'Online XI';
+      oppLineup =
+        params.onlineConfig.opponentLineup?.length === 11
+          ? params.onlineConfig.opponentLineup
+          : buildAiOpponentLineup('4-3-3');
+    } else if (params.mode === 'vs_attack') {
+      modeLabel = params.onlineVsaConfig ? 'Online VS Attack' : 'Division Rivals · VS Attack';
+      oppClubName = params.onlineVsaConfig?.opponentUsername || 'Rivals AI';
+      oppTeamOvr = params.onlineVsaConfig?.opponentOvr || 121;
+      oppFormation = '4-3-3';
+      oppLineup = buildAiOpponentLineup('4-3-3');
+    } else {
+      const randomForm =
+        ALL_FORMATIONS[Math.floor(Math.random() * ALL_FORMATIONS.length)]?.id || '4-3-3';
+      const aiLineup = buildAiOpponentLineup(randomForm);
+      const avgAiOvr = Math.round(
+        aiLineup.reduce((acc, p) => acc + p.ovr, 0) / Math.max(1, aiLineup.length)
+      );
+      oppClubName = 'Rivals AI';
+      oppTeamOvr = avgAiOvr;
+      oppFormation = randomForm;
+      oppLineup = aiLineup;
+      resolvedCustomOpponent = {
+        teamName: 'Rivals AI',
+        teamOvr: avgAiOvr,
+        formation: randomForm,
+        badgeId: null,
+        lineup: aiLineup,
+      };
+    }
+
+    setActivePreMatchShowcase({
+      modeLabel,
+      userClubName: !isGuest && currentUsername ? currentUsername : 'MY CLUB',
+      userTeamOvr: teamOvr,
+      userFormation: squad.formation || DEFAULT_FORMATION_ID,
+      userBadgeId: equippedBadgeId,
+      userLineup,
+      oppClubName,
+      oppTeamOvr,
+      oppFormation,
+      oppBadgeId,
+      oppLineup,
+    });
+    setActiveChristmasChallenge(params.christmasChallenge ?? null);
+    setActiveOnlineConfig(params.onlineConfig);
+    setActiveVsaConfig(params.onlineVsaConfig);
+    setActiveCustomOpponent(resolvedCustomOpponent);
+    setActiveFriendlyMatch(isFriendly);
+    setActiveMatchMode(params.mode);
+  };
+
   const handleClaimFpMilestone = (milestone: number) => {
     const totalStars = (h2hStars || 0) + (vsaStars || 0);
     if (milestone <= 0 || milestone % 6 !== 0) return;
@@ -2114,6 +2546,13 @@ export default function App() {
     setClaimedFpMilestones(nextMilestones);
     setFomoPoints(nextFp);
     persistFpAndBadgeNow(nextFp, nextMilestones, ownedBadges, equippedBadgeId);
+    pushClubInboxNotification({
+      id: `fp_milestone_${milestone}`,
+      title: `Season Milestone Claimed (${milestone} ⭐)`,
+      body: `You reached ${milestone} Division Rivals Stars and collected +100 FOMO Points (FP)! Spend FP in the Store or Signature Box.`,
+      sentAt: Date.now(),
+      read: true,
+    });
   };
 
   const handleBuyBadge = (badgeId: string, costFp: number) => {
@@ -2179,6 +2618,10 @@ export default function App() {
           currentUsername={currentUsername}
           isGuest={isGuest}
           isOwner={isOwner}
+          pendingFriendRequestsCount={friendRequests.length}
+          unreadInboxCount={inboxMessages.filter((m) => !m.read).length}
+          onOpenFriends={() => setShowFriendsModal(true)}
+          onOpenInbox={() => setShowInboxModal(true)}
           onOpenOwnerStudio={() => {
             if (isOwner) setShowOwnerStudio(true);
           }}
@@ -2350,11 +2793,12 @@ export default function App() {
                   opponentName: onlineConfig.opponentUsername,
                 });
               }
-              setActiveChristmasChallenge(null);
               setLastMatchRewardSummary(null);
-              setActiveOnlineConfig(onlineConfig);
-              setActiveVsaConfig(onlineVsaConfig);
-              setActiveMatchMode(mode);
+              launchMatchWithShowcase({
+                mode,
+                onlineConfig,
+                onlineVsaConfig,
+              });
             }}
           />
         )}
@@ -2365,11 +2809,11 @@ export default function App() {
             lastClaimedReward={lastClaimedChristmasGift}
             onStartChallenge={(challenge) => {
               setLastClaimedChristmasGift(null);
-              setActiveChristmasChallenge(challenge);
               setLastMatchRewardSummary(null);
-              setActiveOnlineConfig(undefined);
-              setActiveVsaConfig(undefined);
-              setActiveMatchMode('h2h');
+              launchMatchWithShowcase({
+                mode: 'h2h',
+                christmasChallenge: challenge,
+              });
             }}
             onClaimGrandGift={handleClaimChristmasGrandGift}
             onDismissRewardModal={() => setLastClaimedChristmasGift(null)}
@@ -2460,6 +2904,7 @@ export default function App() {
           currentUsername={currentUsername}
           isGuest={isGuest}
           isOwner={isOwner}
+          canSendAnnouncement={isExactOwnerAccount}
           teamOvr={teamOvr}
           dailyLoginStreak={dailyLoginStreak}
           onOpenAuth={(mode) => {
@@ -2470,7 +2915,65 @@ export default function App() {
             setShowSettingsModal(false);
             if (isOwner) setShowOwnerStudio(true);
           }}
+          onOpenAnnouncementComposer={() => {
+            setShowSettingsModal(false);
+            if (isExactOwnerAccount) setShowAnnouncementComposer(true);
+          }}
           onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {/* Friends Modal */}
+      {showFriendsModal && !activeMatchMode && (
+        <FriendsModal
+          currentUsername={currentUsername}
+          isGuest={isGuest}
+          friends={friends}
+          friendRequests={friendRequests}
+          onRequireAuth={(mode) => openAuthModal(mode)}
+          onPlayFriendSquad={(friend: FriendSquadPreview) => {
+            setShowFriendsModal(false);
+            setLastMatchRewardSummary(null);
+            launchMatchWithShowcase({
+              mode: 'h2h',
+              isFriendly: true,
+              customOpponent: {
+                teamName: friend.username,
+                teamOvr: friend.ovr,
+                formation: friend.formation,
+                badgeId: friend.equippedBadgeId,
+                lineup: friend.startingXI,
+              },
+            });
+          }}
+          onClose={() => setShowFriendsModal(false)}
+        />
+      )}
+
+      {/* Inbox Modal */}
+      {showInboxModal && !activeMatchMode && (
+        <InboxModal
+          messages={inboxMessages}
+          canSendAnnouncement={isExactOwnerAccount}
+          onOpenAnnouncementComposer={() => {
+            setShowInboxModal(false);
+            if (isExactOwnerAccount) setShowAnnouncementComposer(true);
+          }}
+          onMarkRead={handleMarkInboxRead}
+          onMarkAllRead={handleMarkAllInboxRead}
+          onClaimReward={handleClaimInboxReward}
+          onDeleteMessage={handleDeleteInboxMessage}
+          onClearRead={handleClearReadInbox}
+          onClose={() => setShowInboxModal(false)}
+        />
+      )}
+
+      {/* Global Announcement Broadcast Composer (Unlocked Exclusively for Username "owner") */}
+      {showAnnouncementComposer && isExactOwnerAccount && !activeMatchMode && (
+        <GlobalAnnouncementModal
+          currentUsername={currentUsername}
+          announcements={globalAnnouncements}
+          onClose={() => setShowAnnouncementComposer(false)}
         />
       )}
 
@@ -2497,7 +3000,7 @@ export default function App() {
         />
       )}
 
-      {/* Fullscreen 3D Match Engine Overlay */}
+      {/* Fullscreen 3D Match Engine Overlay (includes Pre-Match Broadcast Cards Overlay on Pitch) */}
       {activeMatchMode && (
         <MatchEngine
           mode={activeMatchMode}
@@ -2510,6 +3013,8 @@ export default function App() {
           rewardSummary={lastMatchRewardSummary}
           equippedBadgeId={equippedBadgeId}
           christmasChallenge={activeChristmasChallenge}
+          customOpponent={activeCustomOpponent}
+          preMatchShowcase={activePreMatchShowcase}
           onFinishMatch={(userScore, oppScore, won) => {
             if (activeChristmasChallenge) {
               const isCleared = won || userScore > oppScore;
@@ -2526,6 +3031,21 @@ export default function App() {
                   return { ...base, node3Done: true };
                 });
               }
+              return;
+            }
+
+            if (activeFriendlyMatch) {
+              const isWin = won || userScore > oppScore;
+              const isDraw = !isWin && userScore === oppScore;
+              const coinsEarned = isWin ? 50000 : isDraw ? 25000 : 15000;
+              const shardsEarned = isWin ? 500 : isDraw ? 250 : 150;
+              const rankUpEarned = isWin ? 100 : isDraw ? 50 : 25;
+              setCoins((prev) => prev + coinsEarned);
+              setShards((prev) => prev + shardsEarned);
+              setRankUpPoints((prev) => prev + rankUpEarned);
+              setQuests((prev) =>
+                prev.map((q) => (q.id === 'q2' ? { ...q, progress: Math.min(q.target, q.progress + 1) } : q))
+              );
               return;
             }
 
@@ -2559,6 +3079,16 @@ export default function App() {
             const newTotalPp = playstylePoints + starResult.ppEarned;
             if (starResult.ppEarned > 0) {
               setPlaystylePoints(newTotalPp);
+            }
+
+            if (starResult.promotedTiersCount > 0) {
+              pushClubInboxNotification({
+                id: `promo_${mode}_${starResult.tierAfter.name}_${Date.now()}`,
+                title: `Division Promoted: ${starResult.tierAfter.name}! 🏆`,
+                body: `Congrats! You climbed from ${starResult.tierBefore.name} to ${starResult.tierAfter.name} in ${mode === 'vs_attack' ? 'VS Attack' : 'Head-to-Head'} and earned +${starResult.ppEarned} PlayStyle Points (PP).`,
+                sentAt: Date.now(),
+                read: false,
+              });
             }
 
             if (mode === 'vs_attack') {
@@ -2612,9 +3142,12 @@ export default function App() {
           }}
           onExit={() => {
             setActiveMatchMode(null);
+            setActivePreMatchShowcase(null);
             setActiveChristmasChallenge(null);
             setActiveOnlineConfig(undefined);
             setActiveVsaConfig(undefined);
+            setActiveCustomOpponent(null);
+            setActiveFriendlyMatch(false);
             setLastMatchRewardSummary(null);
           }}
         />

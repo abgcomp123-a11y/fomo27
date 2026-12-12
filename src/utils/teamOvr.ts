@@ -406,6 +406,10 @@ export function resolveSquadLineup(
             hz: slot.hz,
             playStyles: getPlayerPlayStyles(p, customLevels),
             playstyleLevels: customLevels,
+            playerId: p.id,
+            rarity: p.rarity,
+            rank,
+            imageUrl: p.imageUrl,
           };
         }
       }
@@ -422,6 +426,10 @@ export function resolveSquadLineup(
       hx: slot.hx,
       hz: slot.hz,
       playStyles: getPlayerPlayStyles(fb),
+      playerId: fb.id,
+      rarity: fb.rarity,
+      rank: 0,
+      imageUrl: fb.imageUrl,
     };
   });
 }

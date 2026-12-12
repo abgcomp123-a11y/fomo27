@@ -556,6 +556,7 @@ export function buildAiOpponentLineup(formationId?: string | null): MatchPlayerS
     usedCounts.set(s.naturalPos, count + 1);
     const star = pool[count % pool.length];
 
+    const aiRarity = star.ovr >= 123 ? 'Icon' : 'TOTY';
     return {
       role: s.simRole,
       slotLabel: s.label,
@@ -566,11 +567,12 @@ export function buildAiOpponentLineup(formationId?: string | null): MatchPlayerS
       passing: star.passing,
       hx: -s.hx,
       hz: -s.hz,
+      rarity: aiRarity,
       playStyles: getPlayerPlayStyles({
         name: star.name,
         position: s.naturalPos,
         ovr: star.ovr,
-        rarity: star.ovr >= 123 ? 'Icon' : 'TOTY',
+        rarity: aiRarity,
         pace: star.pace,
         shooting: star.shooting,
         passing: star.passing,

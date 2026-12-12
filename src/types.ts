@@ -197,6 +197,25 @@ export interface MatchPlayerSpec {
   hz: number;
   playStyles?: PlayerPlayStyle[];
   playstyleLevels?: PlayStyleLevelsMap;
+  playerId?: string;
+  rarity?: Rarity;
+  rank?: number;
+  imageUrl?: string;
+}
+
+export interface PreMatchShowcaseConfig {
+  modeLabel: string;
+  stadiumName?: string;
+  userClubName: string;
+  userTeamOvr: number;
+  userFormation: string;
+  userBadgeId: string | null;
+  userLineup: MatchPlayerSpec[];
+  oppClubName: string;
+  oppTeamOvr: number;
+  oppFormation: string;
+  oppBadgeId?: string | null;
+  oppLineup: MatchPlayerSpec[];
 }
 
 export interface MatchRewardSummary {
@@ -362,6 +381,59 @@ export interface VsaOnlineConfig {
   opponentOvr: number;
 }
 
+export interface FriendRequestRecord {
+  from: string;
+  sentAt: number;
+}
+
+export interface InboxReward {
+  coins?: number;
+  gems?: number;
+  fp?: number;
+  pp?: number;
+  vouchers?: number;
+}
+
+export interface InboxMessage {
+  id: string;
+  title: string;
+  body: string;
+  sentAt: number;
+  read: boolean;
+  sender?: string;
+  isGlobalAnnouncement?: boolean;
+  reward?: InboxReward;
+  claimed?: boolean;
+}
+
+export interface GlobalAnnouncement {
+  id: string;
+  sender: string;
+  title: string;
+  body: string;
+  sentAt: number;
+  reward?: InboxReward;
+}
+
+export interface FriendSquadPreview {
+  username: string;
+  ovr: number;
+  h2hStars: number;
+  vsaStars: number;
+  totalStars: number;
+  formation: string;
+  equippedBadgeId: string | null;
+  startingXI: MatchPlayerSpec[];
+}
+
+export interface CustomOpponentConfig {
+  teamName: string;
+  teamOvr: number;
+  formation: string;
+  badgeId?: string | null;
+  lineup: MatchPlayerSpec[];
+}
+
 export interface CloudUserProfile {
   username: string;
   passwordHash: string;
@@ -400,6 +472,10 @@ export interface CloudUserProfile {
   christmasProgress?: ChristmasDailyProgress;
   christmasGiftClaimCount?: number;
   signatureBoxProgress?: SignatureBoxProgress;
+  friends?: string[];
+  friendRequests?: FriendRequestRecord[];
+  inbox?: InboxMessage[];
+  claimedAnnouncements?: string[];
   isOwner?: boolean;
   updatedAt: number;
 }

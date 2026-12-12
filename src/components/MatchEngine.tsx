@@ -11,6 +11,8 @@ import {
   VsaOnlineConfig,
   PlayerPlayStyle,
   ChristmasMatchChallenge,
+  CustomOpponentConfig,
+  PreMatchShowcaseConfig,
   getVsaChanceOdds,
   BADGE_STORE_EXPIRES_AT,
 } from '../types';
@@ -66,6 +68,7 @@ import {
   PlayStyleCalloutKey,
 } from '../three/playStyleFx';
 import { Trophy, Pause, Play as PlayIcon, Flag, Sparkles, Zap, ArrowRightLeft, WifiOff, Loader2 } from 'lucide-react';
+import { PreMatchShowcase } from './PreMatchShowcase';
 
 interface MatchEngineProps {
   mode: 'h2h' | 'vs_attack';
@@ -78,6 +81,8 @@ interface MatchEngineProps {
   rewardSummary?: MatchRewardSummary | null;
   equippedBadgeId?: string | null;
   christmasChallenge?: ChristmasMatchChallenge | null;
+  customOpponent?: CustomOpponentConfig | null;
+  preMatchShowcase?: PreMatchShowcaseConfig | null;
   onFinishMatch: (userScore: number, oppScore: number, won: boolean) => void;
   onExit: () => void;
 }
@@ -231,9 +236,12 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
   rewardSummary,
   equippedBadgeId = null,
   christmasChallenge = null,
+  customOpponent = null,
+  preMatchShowcase = null,
   onFinishMatch,
   onExit,
 }) => {
+  const hasPreMatchShowcase = Boolean(preMatchShowcase && !onlineConfig?.initialState);
   const isChristmasSkill = christmasChallenge?.kind === 'skill';
   const isChristmasMatch = christmasChallenge?.kind === 'match';
   const initialScenarioMeta = isChristmasMatch
@@ -268,7 +276,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     statusText: string;
   } | null>(null);
   const [penaltySubText, setPenaltySubText] = useState<string | null>(null);
-  const [vsaPreKickoffSec, setVsaPreKickoffSec] = useState<number>(mode === 'vs_attack' ? 3 : 0);
+  const [showPreMatchOverlay, setShowPreMatchOverlay] = useState<boolean>(hasPreMatchShowcase);
+  const [vsaPreKickoffSec, setVsaPreKickoffSec] = useState<number>(
+    mode === 'vs_attack' && !hasPreMatchShowcase ? 3 : 0
+  );
   const [vsaWaitingForOpponent, setVsaWaitingForOpponent] = useState(false);
   const [vsaOppGoalFlash, setVsaOppGoalFlash] = useState<string | null>(null);
   const [stoppageHud, setStoppageHud] = useState<{
@@ -334,9 +345,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     opp: initialScenarioMeta ? initialScenarioMeta.initialOppScore : 0,
   });
   const pausedRef = useRef(false);
+  const preMatchOverlayActiveRef = useRef(hasPreMatchShowcase);
   const manualPauseRef = useRef(false);
   const disconnectPausedRef = useRef(false);
-  const vsaPreKickoffActiveRef = useRef(mode === 'vs_attack');
+  const vsaPreKickoffActiveRef = useRef(mode === 'vs_attack' && !hasPreMatchShowcase);
   const vsaLocalFinishedRef = useRef(false);
   const vsaLastEventTsRef = useRef(0);
   const endedRef = useRef(false);
@@ -942,16 +954,27 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         ? mirrorSpecs(localSpecs)
         : isOnlineHost && onlineConfig?.opponentLineup?.length === 11
           ? mirrorSpecs(onlineConfig.opponentLineup)
-          : defaultOppSpecs;
+          : !christmasRef.current && customOpponent?.lineup?.length === 11
+            ? mirrorSpecs(customOpponent.lineup)
+            : defaultOppSpecs;
 
     const isWinterBadgeActive =
       equippedBadgeId === 'winter_badge' && Date.now() < BADGE_STORE_EXPIRES_AT;
+    const isCustomOppWinterBadgeActive =
+      !isOnlineHost &&
+      !isOnlineGuest &&
+      !christmasRef.current &&
+      customOpponent?.badgeId === 'winter_badge' &&
+      Date.now() < BADGE_STORE_EXPIRES_AT;
     const userTeamOvrBoost = !isOnlineGuest && isWinterBadgeActive ? 2 : 0;
     const userTeamPaceBoost = !isOnlineGuest && isWinterBadgeActive ? 4 : 0;
     const userTeamDribbleBoost = !isOnlineGuest && isWinterBadgeActive ? 3 : 0;
-    const oppTeamOvrBoost = isOnlineGuest && isWinterBadgeActive ? 2 : 0;
-    const oppTeamPaceBoost = isOnlineGuest && isWinterBadgeActive ? 4 : 0;
-    const oppTeamDribbleBoost = isOnlineGuest && isWinterBadgeActive ? 3 : 0;
+    const oppTeamOvrBoost =
+      (isOnlineGuest && isWinterBadgeActive) || isCustomOppWinterBadgeActive ? 2 : 0;
+    const oppTeamPaceBoost =
+      (isOnlineGuest && isWinterBadgeActive) || isCustomOppWinterBadgeActive ? 4 : 0;
+    const oppTeamDribbleBoost =
+      (isOnlineGuest && isWinterBadgeActive) || isCustomOppWinterBadgeActive ? 3 : 0;
 
     const sim = simRef.current;
     sim.userTeam = userSpecs.map((sp, i) => {
@@ -1887,6 +1910,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     // Keyboard listeners for desktop convenience
     const onKeyDown = (e: KeyboardEvent) => {
+      if (preMatchOverlayActiveRef.current) return;
       const k = e.key.toLowerCase();
       if (k === 'w' || k === 'arrowup') sim.keys.up = true;
       if (k === 's' || k === 'arrowdown') sim.keys.down = true;
@@ -2208,7 +2232,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     // Match Clock Interval (freezes during KICKOFF_WAIT / GOAL_KICK_WAIT / HALFTIME / VSA Pre-Kickoff / Christmas Skill Drills)
     const clockInterval = window.setInterval(() => {
-      if (isOnlineGuest || pausedRef.current || endedRef.current) return;
+      if (isOnlineGuest || pausedRef.current || endedRef.current || preMatchOverlayActiveRef.current) return;
       if (christmasRef.current?.kind === 'skill') return;
       if (modeRef.current === 'vs_attack') {
         if (vsaPreKickoffActiveRef.current || vsaLocalFinishedRef.current) return;
@@ -3406,6 +3430,31 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     };
 
     const stepSimulation = (rawDt: number) => {
+      if (preMatchOverlayActiveRef.current) {
+        const dt = Math.min(rawDt, 0.05);
+        simElapsed += dt;
+        pressRing.update(false, 0, 0, simElapsed);
+        runArrowA.update(false, 0, 0, 0, simElapsed);
+        runArrowB.update(false, 0, 0, 0, simElapsed);
+        aimArrow.update(false, 0, 0, 0, 0.3, 'idle');
+        targetRing.update(false, 0, 0, false, dt);
+        [...sim.userTeam, ...sim.oppTeam].forEach((p) => {
+          p.rig.group.position.set(p.x, 0, p.z);
+          animatePlayerRig(p.rig, 0, p.facing, dt, false, false);
+        });
+        ballMesh.position.set(sim.ball.x, sim.ball.y - 0.45, sim.ball.z);
+        const angle = simElapsed * 0.24;
+        const desiredCamX = Math.sin(angle) * 16;
+        const desiredCamY = 17.5;
+        const desiredCamZ = 28 + Math.cos(angle) * 3.5;
+        const camAlpha = 1 - Math.exp(-3 * dt);
+        camera.position.x = THREE.MathUtils.lerp(camera.position.x, desiredCamX, camAlpha);
+        camera.position.y = THREE.MathUtils.lerp(camera.position.y, desiredCamY, camAlpha);
+        camera.position.z = THREE.MathUtils.lerp(camera.position.z, desiredCamZ, camAlpha);
+        _camTarget.set(0, 0.8, 0);
+        camera.lookAt(_camTarget);
+        return;
+      }
       if (isOnlineGuest) {
         stepGuestClient(rawDt);
         return;
@@ -5706,7 +5755,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
 
     const hostBroadcastInterval = isOnlineHost && onlineConfig
       ? window.setInterval(() => {
-          if (disposed || pausedRef.current || endedRef.current) return;
+          if (disposed || pausedRef.current || endedRef.current || preMatchOverlayActiveRef.current) return;
           hostSyncSeq += 1;
           void publishHostState(onlineConfig.roomId, buildHostNetState(hostSyncSeq));
         }, 75)
@@ -7124,8 +7173,18 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
     setMatchState('playing');
   };
 
+  const handlePreMatchComplete = () => {
+    if (!preMatchOverlayActiveRef.current) return;
+    preMatchOverlayActiveRef.current = false;
+    setShowPreMatchOverlay(false);
+    playWhistleSound();
+    if (isOnlineHost && pushImmediateHostSyncRef.current) {
+      pushImmediateHostSyncRef.current();
+    }
+  };
+
   const togglePause = () => {
-    if (matchState === 'ended' || matchState === 'halftime' || vsaWaitingForOpponent) return;
+    if (showPreMatchOverlay || matchState === 'ended' || matchState === 'halftime' || vsaWaitingForOpponent) return;
     const nextPaused = !manualPauseRef.current;
     manualPauseRef.current = nextPaused;
     if (!isOnline) {
@@ -7184,7 +7243,9 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
         ? 'WINTER ALL-STARS'
         : isChristmasSkill
           ? 'SKILL TARGET'
-          : 'RIVALS AI';
+          : customOpponent
+            ? customOpponent.teamName
+            : 'RIVALS AI';
 
   const handlePenaltyChoice = (corner: 'left' | 'center' | 'right') => {
     if (!penaltyHud || !penaltyHud.active) return;
@@ -7275,6 +7336,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
       {/* Top Broadcast Scoreboard & Timer (No backdrop-blur over WebGL) */}
+      {!showPreMatchOverlay && (
       <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#070b14]/95 border border-amber-500/40 px-4 sm:px-5 py-1.5 rounded-xl flex items-center gap-3 sm:gap-5 text-white shadow-2xl">
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-sm bg-cyan-400" />
@@ -7324,16 +7386,17 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Opponent Scored Flash Banner (Online VSA) */}
-      {vsaOppGoalFlash && (
+      {!showPreMatchOverlay && vsaOppGoalFlash && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-red-600/95 border border-red-300 text-white font-black px-5 py-1.5 rounded-xl shadow-2xl text-xs uppercase tracking-widest animate-bounce">
           {vsaOppGoalFlash}
         </div>
       )}
 
       {/* Top-Right Pause Button */}
-      {matchState !== 'halftime' && matchState !== 'ended' && !vsaWaitingForOpponent && vsaPreKickoffSec <= 0 && (
+      {!showPreMatchOverlay && matchState !== 'halftime' && matchState !== 'ended' && !vsaWaitingForOpponent && vsaPreKickoffSec <= 0 && (
         <button
           onClick={togglePause}
           className="absolute top-3 right-4 z-20 bg-[#070b14]/95 border border-slate-700 hover:border-amber-400 px-3.5 py-2 rounded-xl flex items-center gap-2 text-xs font-black text-slate-200 hover:text-amber-300 shadow-xl transition-colors"
@@ -7344,7 +7407,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       )}
 
       {/* Phase Prompt Banner (Kickoff / Goal Kick / Halftime) */}
-      {phasePrompt && !goalBanner && !vsaOppGoalFlash && (
+      {!showPreMatchOverlay && phasePrompt && !goalBanner && !vsaOppGoalFlash && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-[#070b14]/95 border border-cyan-400/60 px-6 py-2 rounded-xl shadow-2xl text-center">
           <p className="text-xs font-black tracking-widest uppercase text-amber-300">
             {phasePrompt.title}
@@ -7356,14 +7419,14 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       )}
 
       {/* VSA Chance Quality Banner */}
-      {chanceBanner && !goalBanner && !phasePrompt && !vsaOppGoalFlash && vsaPreKickoffSec <= 0 && (
+      {!showPreMatchOverlay && chanceBanner && !goalBanner && !phasePrompt && !vsaOppGoalFlash && vsaPreKickoffSec <= 0 && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 bg-amber-500 text-slate-950 font-black px-6 py-1.5 rounded-xl shadow-xl text-xs tracking-widest uppercase flex items-center gap-1.5 border border-amber-200">
           <Sparkles className="w-4 h-4" /> {chanceBanner}
         </div>
       )}
 
       {/* Goal Celebration Banner */}
-      {goalBanner && (
+      {!showPreMatchOverlay && goalBanner && (
         <div className="absolute top-20 left-1/2 -translate-x-1/2 z-30 bg-[#070b14]/95 border-2 border-amber-400 px-8 py-3 rounded-2xl shadow-2xl text-center">
           <p className="text-2xl font-black tracking-widest text-amber-400 uppercase">GOAL!</p>
           <p className="text-xs font-bold text-white mt-0.5">{goalBanner.scorer}</p>
@@ -7371,6 +7434,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
       )}
 
       {/* Bottom-Left: 360-degree Virtual Thumbstick */}
+      {!showPreMatchOverlay && (
       <div
         className="fixed z-20 w-40 h-40 sm:w-44 sm:h-44 flex items-center justify-center touch-none select-none pointer-events-auto"
         style={{
@@ -7400,8 +7464,10 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           />
         </div>
       </div>
+      )}
 
       {/* Bottom-Right: Context-Sensitive Arcade Buttons (Keynote Ergonomic Cluster Layout) */}
+      {!showPreMatchOverlay && (
       <div
         className="fixed z-20 flex flex-col items-end gap-2 select-none touch-none pointer-events-none"
         style={{
@@ -7984,6 +8050,7 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Halftime Team Management & Substitutions Overlay */}
       {matchState === 'halftime' && (
@@ -7996,11 +8063,11 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
                   HALF TIME · 45&apos;
                 </span>
                 <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 px-3.5 py-1 rounded-xl font-mono text-sm font-black tabular-nums">
-                  <span className="text-cyan-300 text-xs">MY CLUB</span>
+                  <span className="text-cyan-300 text-xs max-w-[100px] truncate">{homeLabel}</span>
                   <span className="text-amber-400">
                     {score.user} - {score.opp}
                   </span>
-                  <span className="text-red-400 text-xs">RIVALS AI</span>
+                  <span className="text-red-400 text-xs max-w-[100px] truncate">{awayLabel}</span>
                 </div>
               </div>
 
@@ -8514,6 +8581,26 @@ export const MatchEngine: React.FC<MatchEngineProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Pre-Match Broadcast Lineup Cards Overlay on Top of Live 3D Football Pitch */}
+      {showPreMatchOverlay && preMatchShowcase && matchState !== 'ended' && (
+        <PreMatchShowcase
+          modeLabel={preMatchShowcase.modeLabel}
+          stadiumName={preMatchShowcase.stadiumName}
+          userClubName={preMatchShowcase.userClubName}
+          userTeamOvr={preMatchShowcase.userTeamOvr}
+          userFormation={preMatchShowcase.userFormation}
+          userBadgeId={preMatchShowcase.userBadgeId}
+          userLineup={preMatchShowcase.userLineup}
+          oppClubName={preMatchShowcase.oppClubName}
+          oppTeamOvr={preMatchShowcase.oppTeamOvr}
+          oppFormation={preMatchShowcase.oppFormation}
+          oppBadgeId={preMatchShowcase.oppBadgeId ?? null}
+          oppLineup={preMatchShowcase.oppLineup}
+          vsaChanceOdds={mode === 'vs_attack' ? vsaChanceOdds : null}
+          onComplete={handlePreMatchComplete}
+        />
       )}
     </div>
   );

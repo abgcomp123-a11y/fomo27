@@ -13,10 +13,16 @@ import {
 } from 'firebase/database';
 import {
   ActiveMatchRecovery,
+  BADGE_STORE_EXPIRES_AT,
   CloudUserProfile,
   DivisionRank,
   DraftPityState,
+  FriendRequestRecord,
+  FriendSquadPreview,
+  GlobalAnnouncement,
   GuestInputPayload,
+  InboxMessage,
+  InboxReward,
   InventoryItem,
   MatchPlayerSpec,
   NetMatchState,
@@ -26,6 +32,7 @@ import {
   PlayStyleLevelsMap,
   Quest,
   Squad,
+  WINTER_BADGE_ID,
 } from '../types';
 import {
   BENCH_SLOT_COUNT,
@@ -37,7 +44,8 @@ import { ALL_PLAYSTYLE_IDS, STARTER_PLAYSTYLE_POINTS } from '../data/playStyles'
 import { getDivisionFromStars, migrateLegacyFansToStars } from '../utils/divisionRivals';
 import { createEmptyChristmasProgress, normalizeChristmasProgress } from '../utils/christmasEvent';
 import { createEmptySignatureBoxProgress, normalizeSignatureBoxProgress } from '../utils/signatureBox';
-import { INITIAL_QUESTS } from '../data/players';
+import { ALL_PLAYERS_CATALOG, INITIAL_QUESTS } from '../data/players';
+import { resolveSquadLineup } from '../utils/teamOvr';
 
 const OWNER_USERNAMES = new Set(['owner', 'admin', 'abgcomp', 'abgcomp123', 'fomo27', 'creator']);
 
@@ -259,6 +267,138 @@ function normalizePositions(raw: unknown, formation: string): Squad['positions']
   return pos;
 }
 
+export const WELCOME_INBOX_ID = 'welcome_fomo27_starter';
+
+export function createWelcomeInboxMessage(sentAt = Date.now()): InboxMessage {
+  return {
+    id: WELCOME_INBOX_ID,
+    title: 'Welcome to FOMO27! 🎉',
+    body: 'Welcome to your club! Claim your starter gift of +1 Draft Voucher and +50 PlayStyle Points (PP) to kick off your season.',
+    sentAt,
+    read: false,
+    claimed: false,
+    reward: {
+      vouchers: 1,
+      pp: 50,
+    },
+  };
+}
+
+export function normalizeFriends(raw: unknown): string[] {
+  const arr = toArray<unknown>(raw);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  arr.forEach((item) => {
+    if (typeof item !== 'string') return;
+    const clean = item.trim().toLowerCase();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  });
+  return out;
+}
+
+export function normalizeFriendRequests(raw: unknown): FriendRequestRecord[] {
+  const arr = toArray<unknown>(raw);
+  const seen = new Set<string>();
+  const out: FriendRequestRecord[] = [];
+  arr.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const rec = item as Partial<FriendRequestRecord>;
+    if (typeof rec.from !== 'string') return;
+    const cleanFrom = rec.from.trim().toLowerCase();
+    if (!cleanFrom || seen.has(cleanFrom)) return;
+    seen.add(cleanFrom);
+    out.push({
+      from: cleanFrom,
+      sentAt: typeof rec.sentAt === 'number' && Number.isFinite(rec.sentAt) ? rec.sentAt : Date.now(),
+    });
+  });
+  return out;
+}
+
+function normalizeInboxReward(raw: unknown): InboxReward | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const reward: InboxReward = {};
+  if (typeof r.coins === 'number' && Number.isFinite(r.coins) && r.coins > 0) reward.coins = Math.floor(r.coins);
+  if (typeof r.gems === 'number' && Number.isFinite(r.gems) && r.gems > 0) reward.gems = Math.floor(r.gems);
+  if (typeof r.fp === 'number' && Number.isFinite(r.fp) && r.fp > 0) reward.fp = Math.floor(r.fp);
+  if (typeof r.pp === 'number' && Number.isFinite(r.pp) && r.pp > 0) reward.pp = Math.floor(r.pp);
+  if (typeof r.vouchers === 'number' && Number.isFinite(r.vouchers) && r.vouchers > 0) reward.vouchers = Math.floor(r.vouchers);
+  return Object.keys(reward).length > 0 ? reward : undefined;
+}
+
+export function normalizeInboxMessages(raw: unknown): InboxMessage[] {
+  const arr = toArray<unknown>(raw);
+  const seen = new Set<string>();
+  const out: InboxMessage[] = [];
+  arr.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const m = item as Partial<InboxMessage>;
+    if (typeof m.id !== 'string' || !m.id.trim()) return;
+    if (seen.has(m.id)) return;
+    seen.add(m.id);
+    const reward = normalizeInboxReward(m.reward);
+    const clean: InboxMessage = {
+      id: m.id,
+      title: typeof m.title === 'string' ? m.title : 'Club Notice',
+      body: typeof m.body === 'string' ? m.body : '',
+      sentAt: typeof m.sentAt === 'number' && Number.isFinite(m.sentAt) ? m.sentAt : Date.now(),
+      read: Boolean(m.read),
+    };
+    if (typeof m.sender === 'string' && m.sender.trim()) {
+      clean.sender = m.sender.trim();
+    }
+    if (m.isGlobalAnnouncement) {
+      clean.isGlobalAnnouncement = true;
+    }
+    if (reward) {
+      clean.reward = reward;
+      clean.claimed = Boolean(m.claimed);
+    }
+    out.push(clean);
+  });
+  return out.sort((a, b) => b.sentAt - a.sentAt);
+}
+
+function serializeInboxMessages(messages: InboxMessage[]): InboxMessage[] {
+  return messages.slice(0, 60).map((m) => {
+    const clean: InboxMessage = {
+      id: m.id,
+      title: m.title,
+      body: m.body,
+      sentAt: m.sentAt,
+      read: Boolean(m.read),
+    };
+    if (m.sender) {
+      clean.sender = m.sender;
+    }
+    if (m.isGlobalAnnouncement) {
+      clean.isGlobalAnnouncement = true;
+    }
+    if (m.reward) {
+      clean.reward = m.reward;
+      clean.claimed = Boolean(m.claimed);
+    }
+    return clean;
+  });
+}
+
+export function normalizeClaimedAnnouncements(raw: unknown): string[] {
+  const arr = toArray<unknown>(raw);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  arr.forEach((item) => {
+    if (typeof item !== 'string') return;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  });
+  return out;
+}
+
 function normalizeCloudRecord(username: string, raw: Record<string, unknown>): CloudUserProfile {
   const inv = toArray<InventoryItem>(raw.inventory).map((item) => {
     const levels = normalizePlayStyleLevels((item as unknown as Record<string, unknown>).playstyleLevels);
@@ -429,6 +569,10 @@ function normalizeCloudRecord(username: string, raw: Record<string, unknown>): C
         ? (raw.signatureBoxProgress as CloudUserProfile['signatureBoxProgress'])
         : undefined
     ),
+    friends: normalizeFriends(raw.friends),
+    friendRequests: normalizeFriendRequests(raw.friendRequests),
+    inbox: normalizeInboxMessages(raw.inbox),
+    claimedAnnouncements: normalizeClaimedAnnouncements(raw.claimedAnnouncements),
     isOwner: raw.isOwner === true || raw.role === 'owner' || isClubOwner(username),
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
   };
@@ -459,6 +603,14 @@ export async function createCloudAccount(
     ).id;
     const cleanInv = serializeInventoryForCloud(seed.inventory);
     const lineupPlaystyleLevels = buildLineupPlaystyleMap(seed.startingXI, cleanInv);
+    const initialFriends = normalizeFriends(seed.friends);
+    const initialRequests = normalizeFriendRequests(seed.friendRequests);
+    const initialInbox =
+      seed.inbox && seed.inbox.length > 0
+        ? serializeInboxMessages(seed.inbox)
+        : [createWelcomeInboxMessage(now)];
+    const initialClaimedAnnouncements = normalizeClaimedAnnouncements(seed.claimedAnnouncements);
+
     const record = {
       username: check.clean,
       password: digest,
@@ -497,6 +649,10 @@ export async function createCloudAccount(
       christmasProgress: seed.christmasProgress ?? createEmptyChristmasProgress(),
       christmasGiftClaimCount: seed.christmasGiftClaimCount ?? 0,
       signatureBoxProgress: normalizeSignatureBoxProgress(seed.signatureBoxProgress),
+      friends: initialFriends,
+      friendRequests: initialRequests,
+      inbox: initialInbox,
+      claimedAnnouncements: initialClaimedAnnouncements,
       isOwner: isClubOwner(check.clean, seed.isOwner),
       updatedAt: now,
     };
@@ -509,6 +665,10 @@ export async function createCloudAccount(
         inventory: cleanInv,
         lineupPlaystyleLevels,
         signatureBoxProgress: record.signatureBoxProgress,
+        friends: initialFriends,
+        friendRequests: initialRequests,
+        inbox: initialInbox,
+        claimedAnnouncements: initialClaimedAnnouncements,
         username: check.clean,
         passwordHash: digest,
         isOwner: isClubOwner(check.clean, seed.isOwner),
@@ -1289,4 +1449,473 @@ export async function wipeVsaRoom(roomId: string): Promise<void> {
     // Ignore cleanup errors if room already removed
   }
 }
+
+// ---------- SOCIAL: FRIENDS LIST & IN-GAME INBOX (users/{username}/...) ----------
+
+export function subscribeUserSocialData(
+  usernameInput: string,
+  callbacks: {
+    onFriends?: (friends: string[]) => void;
+    onFriendRequests?: (requests: FriendRequestRecord[]) => void;
+    onInbox?: (inbox: InboxMessage[]) => void;
+    onClaimedAnnouncements?: (claimedIds: string[]) => void;
+  }
+): () => void {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return () => {};
+  const uname = check.clean;
+
+  const unsubs: Unsubscribe[] = [];
+  if (callbacks.onFriends) {
+    const cb = callbacks.onFriends;
+    unsubs.push(
+      onValue(ref(db, `users/${uname}/friends`), (snap) => {
+        cb(normalizeFriends(snap.exists() ? snap.val() : []));
+      })
+    );
+  }
+  if (callbacks.onFriendRequests) {
+    const cb = callbacks.onFriendRequests;
+    unsubs.push(
+      onValue(ref(db, `users/${uname}/friendRequests`), (snap) => {
+        cb(normalizeFriendRequests(snap.exists() ? snap.val() : []));
+      })
+    );
+  }
+  if (callbacks.onInbox) {
+    const cb = callbacks.onInbox;
+    unsubs.push(
+      onValue(ref(db, `users/${uname}/inbox`), (snap) => {
+        cb(normalizeInboxMessages(snap.exists() ? snap.val() : []));
+      })
+    );
+  }
+  if (callbacks.onClaimedAnnouncements) {
+    const cb = callbacks.onClaimedAnnouncements;
+    unsubs.push(
+      onValue(ref(db, `users/${uname}/claimedAnnouncements`), (snap) => {
+        cb(normalizeClaimedAnnouncements(snap.exists() ? snap.val() : []));
+      })
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export async function pushInboxMessageToCloud(
+  usernameInput: string,
+  message: InboxMessage
+): Promise<void> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return;
+  try {
+    const inboxRef = ref(db, `users/${check.clean}/inbox`);
+    const snap = await get(inboxRef);
+    const existing = normalizeInboxMessages(snap.exists() ? snap.val() : []);
+    if (existing.some((m) => m.id === message.id)) return;
+    const next = serializeInboxMessages([message, ...existing]);
+    await set(inboxRef, next);
+  } catch {
+    // Best-effort inbox push
+  }
+}
+
+export async function saveUserInboxToCloud(
+  usernameInput: string,
+  messages: InboxMessage[]
+): Promise<void> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return;
+  try {
+    await set(ref(db, `users/${check.clean}/inbox`), serializeInboxMessages(messages));
+  } catch {
+    // Best-effort inbox save
+  }
+}
+
+export async function sendFriendRequest(
+  fromUsernameInput: string,
+  targetUsernameInput: string
+): Promise<{ ok: true; targetUsername: string } | { ok: false; error: string }> {
+  const fromCheck = validateUsername(fromUsernameInput);
+  if (!fromCheck.valid) {
+    return { ok: false, error: 'Sign in with a cloud account to add friends.' };
+  }
+  const targetCheck = validateUsername(targetUsernameInput);
+  if (!targetCheck.valid) {
+    return { ok: false, error: targetCheck.error || 'Enter a valid username.' };
+  }
+
+  const fromUser = fromCheck.clean;
+  const targetUser = targetCheck.clean;
+  if (fromUser === targetUser) {
+    return { ok: false, error: 'You cannot send a friend request to yourself.' };
+  }
+
+  try {
+    const [targetSnap, mySnap] = await withTimeout(
+      Promise.all([
+        get(ref(db, `users/${targetUser}`)),
+        get(ref(db, `users/${fromUser}`)),
+      ]),
+      7000,
+      'Firebase is unreachable. Please try again.'
+    );
+
+    if (!targetSnap.exists()) {
+      return { ok: false, error: `Player "${targetUser}" not found.` };
+    }
+
+    const targetRaw = targetSnap.val() as Record<string, unknown>;
+    const targetFriends = normalizeFriends(targetRaw.friends);
+    const targetRequests = normalizeFriendRequests(targetRaw.friendRequests);
+
+    const myRaw = mySnap.exists() ? (mySnap.val() as Record<string, unknown>) : {};
+    const myFriends = normalizeFriends(myRaw.friends);
+    const myRequests = normalizeFriendRequests(myRaw.friendRequests);
+
+    if (targetFriends.includes(fromUser) || myFriends.includes(targetUser)) {
+      return { ok: false, error: `You and ${targetUser} are already friends!` };
+    }
+
+    if (myRequests.some((r) => r.from === targetUser)) {
+      return {
+        ok: false,
+        error: `${targetUser} already sent you a request — accept it in Pending Requests!`,
+      };
+    }
+
+    if (targetRequests.some((r) => r.from === fromUser)) {
+      return { ok: false, error: `Friend request already sent to ${targetUser}.` };
+    }
+
+    const now = Date.now();
+    const nextTargetRequests: FriendRequestRecord[] = [
+      { from: fromUser, sentAt: now },
+      ...targetRequests,
+    ];
+    const existingTargetInbox = normalizeInboxMessages(targetRaw.inbox);
+    const notifMsg: InboxMessage = {
+      id: `fr_${fromUser}_${now}`,
+      title: 'New Friend Request 👥',
+      body: `${fromUser} sent you a friend request! Open Friends in the top bar to accept or decline.`,
+      sentAt: now,
+      read: false,
+    };
+
+    await withTimeout(
+      update(ref(db, `users/${targetUser}`), {
+        friendRequests: nextTargetRequests,
+        inbox: serializeInboxMessages([notifMsg, ...existingTargetInbox]),
+      }),
+      7000,
+      'Failed to deliver friend request.'
+    );
+
+    return { ok: true, targetUsername: targetUser };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to send friend request right now.',
+    };
+  }
+}
+
+export async function acceptFriendRequest(
+  currentUsernameInput: string,
+  fromUsernameInput: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const meCheck = validateUsername(currentUsernameInput);
+  const fromCheck = validateUsername(fromUsernameInput);
+  if (!meCheck.valid || !fromCheck.valid) {
+    return { ok: false, error: 'Invalid user.' };
+  }
+  const me = meCheck.clean;
+  const sender = fromCheck.clean;
+
+  try {
+    const [meSnap, senderSnap] = await withTimeout(
+      Promise.all([get(ref(db, `users/${me}`)), get(ref(db, `users/${sender}`))]),
+      7000,
+      'Firebase is unreachable.'
+    );
+    if (!meSnap.exists()) {
+      return { ok: false, error: 'Account not found.' };
+    }
+
+    const meRaw = meSnap.val() as Record<string, unknown>;
+    const meFriends = normalizeFriends(meRaw.friends);
+    const meRequests = normalizeFriendRequests(meRaw.friendRequests);
+
+    const nextMeFriends = meFriends.includes(sender) ? meFriends : [sender, ...meFriends];
+    const nextMeRequests = meRequests.filter((r) => r.from !== sender);
+
+    const writes: Promise<void>[] = [
+      update(ref(db, `users/${me}`), {
+        friends: nextMeFriends,
+        friendRequests: nextMeRequests,
+      }),
+    ];
+
+    if (senderSnap.exists()) {
+      const senderRaw = senderSnap.val() as Record<string, unknown>;
+      const senderFriends = normalizeFriends(senderRaw.friends);
+      const senderRequests = normalizeFriendRequests(senderRaw.friendRequests);
+      const nextSenderFriends = senderFriends.includes(me) ? senderFriends : [me, ...senderFriends];
+      const nextSenderRequests = senderRequests.filter((r) => r.from !== me);
+      const now = Date.now();
+      const senderInbox = normalizeInboxMessages(senderRaw.inbox);
+      const acceptedMsg: InboxMessage = {
+        id: `fr_acc_${me}_${now}`,
+        title: 'Friend Request Accepted 🤝',
+        body: `${me} accepted your friend request! Inspect their Starting XI or challenge their squad in Friends.`,
+        sentAt: now,
+        read: false,
+      };
+      writes.push(
+        update(ref(db, `users/${sender}`), {
+          friends: nextSenderFriends,
+          friendRequests: nextSenderRequests,
+          inbox: serializeInboxMessages([acceptedMsg, ...senderInbox]),
+        })
+      );
+    }
+
+    await withTimeout(Promise.all(writes), 7000, 'Failed to accept friend request.');
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to accept friend request.',
+    };
+  }
+}
+
+export async function declineFriendRequest(
+  currentUsernameInput: string,
+  fromUsernameInput: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const meCheck = validateUsername(currentUsernameInput);
+  const fromCheck = validateUsername(fromUsernameInput);
+  if (!meCheck.valid || !fromCheck.valid) {
+    return { ok: false, error: 'Invalid user.' };
+  }
+  const me = meCheck.clean;
+  const sender = fromCheck.clean;
+
+  try {
+    const reqRef = ref(db, `users/${me}/friendRequests`);
+    const snap = await get(reqRef);
+    const existing = normalizeFriendRequests(snap.exists() ? snap.val() : []);
+    const next = existing.filter((r) => r.from !== sender);
+    await set(reqRef, next);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to decline friend request.',
+    };
+  }
+}
+
+export async function removeFriend(
+  currentUsernameInput: string,
+  friendUsernameInput: string
+): Promise<void> {
+  const meCheck = validateUsername(currentUsernameInput);
+  const friendCheck = validateUsername(friendUsernameInput);
+  if (!meCheck.valid || !friendCheck.valid) return;
+  const me = meCheck.clean;
+  const friend = friendCheck.clean;
+
+  try {
+    const [meSnap, friendSnap] = await Promise.all([
+      get(ref(db, `users/${me}/friends`)),
+      get(ref(db, `users/${friend}/friends`)),
+    ]);
+    const nextMe = normalizeFriends(meSnap.exists() ? meSnap.val() : []).filter((u) => u !== friend);
+    const writes: Promise<void>[] = [set(ref(db, `users/${me}/friends`), nextMe)];
+    if (friendSnap.exists()) {
+      const nextFriend = normalizeFriends(friendSnap.val()).filter((u) => u !== me);
+      writes.push(set(ref(db, `users/${friend}/friends`), nextFriend));
+    }
+    await Promise.all(writes);
+  } catch {
+    // Ignore errors on best-effort unfriend
+  }
+}
+
+export async function fetchFriendSquadPreview(
+  usernameInput: string
+): Promise<FriendSquadPreview | null> {
+  const profile = await fetchCloudProfile(usernameInput);
+  if (!profile) return null;
+  const formationId = getFormationDefinition(
+    profile.selectedFormation || profile.formation || DEFAULT_FORMATION_ID
+  ).id;
+  const friendSquad: Squad = {
+    formation: formationId,
+    positions: profile.startingXI || {},
+    bench: profile.bench || [],
+    lineupPlaystyleLevels: profile.lineupPlaystyleLevels,
+  };
+  const startingXI = resolveSquadLineup(friendSquad, profile.inventory || [], ALL_PLAYERS_CATALOG);
+  const activeBadge =
+    profile.equippedBadgeId === WINTER_BADGE_ID && Date.now() >= BADGE_STORE_EXPIRES_AT
+      ? null
+      : profile.equippedBadgeId ?? null;
+  return {
+    username: profile.username,
+    ovr: profile.ovr,
+    h2hStars: profile.h2hStars ?? 0,
+    vsaStars: profile.vsaStars ?? 0,
+    totalStars: (profile.h2hStars ?? 0) + (profile.vsaStars ?? 0),
+    formation: formationId,
+    equippedBadgeId: activeBadge,
+    startingXI,
+  };
+}
+
+// ---------- GLOBAL ANNOUNCEMENTS FEED (users/owner/globalAnnouncements/{id}) ----------
+// Stored under users/owner/globalAnnouncements so Firebase RTDB security rules allow
+// all clients to read active broadcasts and allow owner broadcasts without root-node permission errors.
+const GLOBAL_ANNOUNCEMENTS_PATH = 'users/owner/globalAnnouncements';
+
+export function normalizeGlobalAnnouncements(raw: unknown): GlobalAnnouncement[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const entries: Record<string, unknown>[] = Array.isArray(raw)
+    ? raw.filter((v): v is Record<string, unknown> => Boolean(v && typeof v === 'object'))
+    : Object.entries(raw as Record<string, unknown>)
+        .map(([k, v]): Record<string, unknown> | null => {
+          if (!v || typeof v !== 'object') return null;
+          const obj = v as Record<string, unknown>;
+          return { ...obj, id: typeof obj.id === 'string' && obj.id ? obj.id : k };
+        })
+        .filter((v): v is Record<string, unknown> => v !== null);
+
+  const seen = new Set<string>();
+  const out: GlobalAnnouncement[] = [];
+  entries.forEach((item) => {
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const reward = normalizeInboxReward(item.reward);
+    const ann: GlobalAnnouncement = {
+      id,
+      sender: typeof item.sender === 'string' && item.sender.trim() ? item.sender.trim() : 'ANNOUNCEMENT FROM ABG',
+      title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '📢 ANNOUNCEMENT FROM ABG',
+      body: typeof item.body === 'string' ? item.body : '',
+      sentAt: typeof item.sentAt === 'number' && Number.isFinite(item.sentAt) ? item.sentAt : Date.now(),
+    };
+    if (reward) {
+      ann.reward = reward;
+    }
+    out.push(ann);
+  });
+
+  return out.sort((a, b) => b.sentAt - a.sentAt);
+}
+
+export function subscribeGlobalAnnouncements(
+  callback: (announcements: GlobalAnnouncement[]) => void
+): () => void {
+  return onValue(
+    ref(db, GLOBAL_ANNOUNCEMENTS_PATH),
+    (snap) => {
+      callback(normalizeGlobalAnnouncements(snap.exists() ? snap.val() : null));
+    },
+    () => {
+      callback([]);
+    }
+  );
+}
+
+export async function saveClaimedAnnouncementsToCloud(
+  usernameInput: string,
+  claimedIds: string[]
+): Promise<void> {
+  const check = validateUsername(usernameInput);
+  if (!check.valid) return;
+  try {
+    await set(
+      ref(db, `users/${check.clean}/claimedAnnouncements`),
+      normalizeClaimedAnnouncements(claimedIds)
+    );
+  } catch {
+    // Best-effort sync
+  }
+}
+
+export async function createGlobalAnnouncement(
+  senderUsernameInput: string | null | undefined,
+  payload: { title: string; body: string; reward?: InboxReward }
+): Promise<{ ok: true; announcement: GlobalAnnouncement } | { ok: false; error: string }> {
+  const cleanUser = (senderUsernameInput || '').trim().toLowerCase();
+  if (cleanUser !== 'owner') {
+    return { ok: false, error: 'Only username "owner" can broadcast global announcements.' };
+  }
+
+  const title = payload.title.trim() || '📢 ANNOUNCEMENT FROM ABG';
+  const body = payload.body.trim();
+  if (!body) {
+    return { ok: false, error: 'Please enter a message body before broadcasting.' };
+  }
+
+  const cleanReward = normalizeInboxReward(payload.reward);
+  const now = Date.now();
+  const id = `ann_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const announcement: GlobalAnnouncement = {
+    id,
+    sender: 'ANNOUNCEMENT FROM ABG',
+    title,
+    body,
+    sentAt: now,
+    ...(cleanReward ? { reward: cleanReward } : {}),
+  };
+
+  try {
+    await withTimeout(
+      set(ref(db, `${GLOBAL_ANNOUNCEMENTS_PATH}/${id}`), announcement),
+      7000,
+      'Firebase is unreachable. Failed to broadcast announcement.'
+    );
+    return { ok: true, announcement };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to send global announcement.',
+    };
+  }
+}
+
+export async function deleteGlobalAnnouncement(
+  senderUsernameInput: string | null | undefined,
+  announcementId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const cleanUser = (senderUsernameInput || '').trim().toLowerCase();
+  if (cleanUser !== 'owner') {
+    return { ok: false, error: 'Only username "owner" can remove global announcements.' };
+  }
+  const cleanId = announcementId.trim();
+  if (!cleanId) return { ok: false, error: 'Invalid announcement ID.' };
+
+  try {
+    await withTimeout(
+      remove(ref(db, `${GLOBAL_ANNOUNCEMENTS_PATH}/${cleanId}`)),
+      7000,
+      'Firebase is unreachable. Failed to delete announcement.'
+    );
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to delete global announcement.',
+    };
+  }
+}
+
+
 

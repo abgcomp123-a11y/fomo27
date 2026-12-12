@@ -1,15 +1,17 @@
 import React from 'react';
 import { PLAYER_PORTRAIT_META } from '../data/players';
-import { X, Gamepad2, Camera, ShieldCheck, Crown } from 'lucide-react';
+import { X, Gamepad2, Camera, ShieldCheck, Crown, Megaphone } from 'lucide-react';
 
 interface SettingsCreditsModalProps {
   currentUsername: string | null;
   isGuest: boolean;
   isOwner: boolean;
+  canSendAnnouncement?: boolean;
   teamOvr: number;
   dailyLoginStreak: number;
   onOpenAuth: (mode?: 'login' | 'register') => void;
   onOpenOwnerStudio: () => void;
+  onOpenAnnouncementComposer?: () => void;
   onClose: () => void;
 }
 
@@ -17,10 +19,12 @@ export const SettingsCreditsModal: React.FC<SettingsCreditsModalProps> = ({
   currentUsername,
   isGuest,
   isOwner,
+  canSendAnnouncement = false,
   teamOvr,
   dailyLoginStreak,
   onOpenAuth,
   onOpenOwnerStudio,
+  onOpenAnnouncementComposer,
   onClose,
 }) => {
   const creditEntries = Object.entries(PLAYER_PORTRAIT_META);
@@ -66,6 +70,19 @@ export const SettingsCreditsModal: React.FC<SettingsCreditsModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {canSendAnnouncement && onOpenAnnouncementComposer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAnnouncementComposer();
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 hover:brightness-110 text-slate-950 font-black text-[11px] flex items-center gap-1.5 whitespace-nowrap shadow-[0_0_16px_rgba(251,191,36,0.45)] cursor-pointer"
+                >
+                  <Megaphone className="w-3.5 h-3.5" />
+                  📢 Send Global Announcement
+                </button>
+              )}
               {isOwner && (
                 <button
                   type="button"
